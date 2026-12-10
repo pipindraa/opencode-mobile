@@ -28,7 +28,7 @@ import { File, Paths, Directory } from "expo-file-system";
 import { voiceNative } from "../voice";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import Clipboard from "@react-native-clipboard/clipboard";
-import { OpenCodeApi, RenderMessage, RenderPart, Decision, ServerKind, PromptFile, basicAuthHeader, QuestionForm, QuestionField, FormValue, formErrorText } from "../api";
+import { OpenCodeApi, RenderMessage, RenderPart, Decision, PromptFile, basicAuthHeader, QuestionForm, QuestionField, FormValue, formErrorText } from "../api";
 import { subscribeSession, BusEvent, PermissionRequest } from "../events";
 import { AsyncStorage } from "../store";
 import ReorderList from "../components/ReorderList";
@@ -37,8 +37,6 @@ import { Ionicons } from "@expo/vector-icons";
 
 interface Props {
   api: OpenCodeApi;
-  /** сервер OpenCode — фэйвориты моделей синкаются с TUI; Omnirush — только телефон */
-  serverKind?: ServerKind;
   sessionID: string;
   directory: string;
   onBack: () => void;
@@ -141,7 +139,7 @@ function fmtCost(c: any): string {
   return v >= 1 ? v.toFixed(2) : v.toFixed(3);
 }
 
-export default function ChatScreen({ api, serverKind = "opencode", sessionID, directory, onBack, conn }: Props) {
+export default function ChatScreen({ api, sessionID, directory, onBack, conn }: Props) {
   const [bubbles, setBubbles] = useState<ChatBubble[]>([]);
   const [busy, setBusy] = useState(false);
   const [perms, setPerms] = useState<PermCard[]>([]);
@@ -253,15 +251,10 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
 
   const modelKey = (m: ModelRow) => `${m.providerID}/${m.id}`;
 
-  // при старте склеиваем локальные фэйвориты с тем, что на ПК (TUI хранит в model.json);
-  // у Omnirush серверного стейта нет — фэйвориты живут только на телефоне
+  // при старте склеиваем локальные фэйвориты с тем, что на ПК (TUI хранит в model.json)
   useEffect(() => {
     (async () => {
       const device = await AsyncStorage.getFavorites().catch(() => [] as string[]);
-      if (serverKind === "omnirush") {
-        setFavs([...new Set(device)]);
-        return;
-      }
       const st = await api.modelState().catch(() => ({}) as any);
       const fromServer = Array.isArray(st?.favorite)
         ? st.favorite.map((x: any) => `${x?.providerID}/${x?.modelID}`).filter((k: string) => k && k !== "/")
@@ -269,13 +262,13 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
       // дедупликация; порядок: телефонный, новые серверные — в конец
       setFavs([...new Set([...device, ...fromServer])]);
     })();
-  }, [api, serverKind]);
+  }, [api]);
 
   // — черновик: текст переживает выход из чата и перезапуск приложения —
   // восстановление при открытии сессии
   useEffect(() => {
     let alive = true;
-    AsyncStorage.getDraft(serverKind, sessionID)
+    AsyncStorage.getDraft("opencode", sessionID)
       .then((d) => {
         if (!alive) return;
         if (d) setInput(d);
@@ -287,7 +280,7 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
     return () => {
       alive = false;
     };
-  }, [serverKind, sessionID]);
+  }, [sessionID]);
 
   // автосохранение с дебаунсом: непустой текст — сохранить, пустой — удалить черновик
   useEffect(() => {
@@ -295,19 +288,19 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
     if (!draftReady.current) return; // ещё не восстановили — не затираем хранилище
     if (draftTimer.current) clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(() => {
-      AsyncStorage.saveDraft(serverKind, sessionID, input);
+      AsyncStorage.saveDraft("opencode", sessionID, input);
     }, 400);
     return () => {
       if (draftTimer.current) clearTimeout(draftTimer.current);
     };
-  }, [input, serverKind, sessionID]);
+  }, [input, sessionID]);
 
   // при выходе из чата — сохранить актуальный текст (дебаунс мог не сработать)
   useEffect(() => {
     return () => {
-      if (draftReady.current) AsyncStorage.saveDraft(serverKind, sessionID, inputRef.current);
+      if (draftReady.current) AsyncStorage.saveDraft("opencode", sessionID, inputRef.current);
     };
-  }, [serverKind, sessionID]);
+  }, [sessionID]);
 
   // — быстрые фразы: загрузка, вставка в поле, сохранение редактора —
   useEffect(() => {
@@ -339,7 +332,6 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
       /* ignore */
     }
     // синхронизация с ПК: перечитали state TUI, применили дельту, записали обратно
-    if (serverKind === "omnirush") return;
     try {
       const st = await api.modelState();
       const fav = Array.isArray(st?.favorite) ? st.favorite.slice() : [];
@@ -658,7 +650,6 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
 
   // живой стрим (SSE): текст по мере генерации, busy/perm/error/renamed — мгновенно
   useEffect(() => {
-    if (serverKind === "omnirush") return; // у форка нет /api/event — остаётся поллинг
     const off = subscribeSession(sessionID, (e: BusEvent) => {
       switch (e.kind) {
         case "connected":
@@ -763,7 +754,7 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
       off();
       if (syncTimer.current) clearTimeout(syncTimer.current);
     };
-  }, [sessionID, serverKind, loadMessages, pollState, scheduleSync]);
+  }, [sessionID, loadMessages, pollState, scheduleSync]);
 
   // «бегущие» точки индикатора: обновляем строку раз в 500 мс, только пока агент занят
   useEffect(() => {
@@ -1694,14 +1685,12 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
               <Ionicons name="chevron-down" size={12} color={colors.textDim} />
             </View>
           </Pressable>
-          {serverKind === "opencode" && (
-            <Pressable style={[s.chip, { height: chipH }]} onPress={openFiles}>
-              <View style={s.chipRow}>
-                <Ionicons name="folder-outline" size={14} color={colors.textDim} />
-                <Text style={s.chipText} numberOfLines={1}>Файлы</Text>
-              </View>
-            </Pressable>
-          )}
+          <Pressable style={[s.chip, { height: chipH }]} onPress={openFiles}>
+            <View style={s.chipRow}>
+              <Ionicons name="folder-outline" size={14} color={colors.textDim} />
+              <Text style={s.chipText} numberOfLines={1}>Файлы</Text>
+            </View>
+          </Pressable>
           <Pressable style={[s.chip, { height: chipH }]} onPress={() => { loadContext(); setSheet("ctx"); }}>
             <View style={s.chipRow}>
               <Ionicons name="stats-chart-outline" size={14} color={colors.textDim} />
@@ -2218,14 +2207,12 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
                     {ctxCount == null ? "Собираю…" : `В контексте сейчас ~${ctxCount} записей.`}
                   </Text>
                 </View>
-                {serverKind !== "omnirush" && (
-                  <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={doCompact}>
-                    <View style={s.btnRow}>
-                      <Ionicons name="contract-outline" size={16} color="#fff" />
-                      <Text style={s.btnText}>Сжать контекст</Text>
-                    </View>
-                  </Pressable>
-                )}
+                <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={doCompact}>
+                  <View style={s.btnRow}>
+                    <Ionicons name="contract-outline" size={16} color="#fff" />
+                    <Text style={s.btnText}>Сжать контекст</Text>
+                  </View>
+                </Pressable>
               </>
             )}
             {sheet === "files" && (

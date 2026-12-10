@@ -12,7 +12,7 @@
 import { NativeModules, Platform } from "react-native";
 
 type MonitorNative = {
-  start: (url: string, password: string, flavor: string, cb: (ok: boolean) => void) => void;
+  start: (url: string, password: string, cb: (ok: boolean) => void) => void;
   stop: (cb: (ok: boolean) => void) => void;
   isRunning: (cb: (running: boolean) => void) => void;
   setForeground: (fg: boolean) => void;
@@ -47,9 +47,9 @@ export const monitor = {
     return !!native;
   },
   /** включить: сохранить url/пароль и расписать первый тик (~5с) */
-  start(url: string, password: string, flavor: string): Promise<boolean> {
+  start(url: string, password: string): Promise<boolean> {
     if (!native) return Promise.resolve(false);
-    return withTimeout((res) => native.start(url, password, flavor, res), false);
+    return withTimeout((res) => native.start(url, password, res), false);
   },
   /** выключить: гаснет цепочка тиков */
   stop(): Promise<boolean> {

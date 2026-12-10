@@ -15,7 +15,7 @@ import {
   PanResponder,
   Animated,
 } from "react-native";
-import { OpenCodeApi, ServerKind } from "../api";
+import { OpenCodeApi } from "../api";
 import { AsyncStorage } from "../store";
 import ReorderList from "../components/ReorderList";
 import { colors, spacing, fontSize } from "../theme";
@@ -30,12 +30,10 @@ type Filter = "all" | "active" | "closed" | "archived";
 
 interface Props {
   api: OpenCodeApi;
-  /** какой сервер показываем — влияет на заголовок, избранное и список папок */
-  serverKind: ServerKind;
   /** сервер на связи? false — показываем индикатор (пинг из App) */
   conn?: boolean;
   onOpen: (sessionID: string, directory: string) => void;
-  /** настройки — только для сервера OpenCode */
+  /** настройки подключения */
   onSettings?: () => void;
   /** экран «Расходы» (статистика токенов) */
   onOpenStats?: () => void;
@@ -248,7 +246,7 @@ function SessionRow({
   );
 }
 
-export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, onOpenStats, unread, errors, titles }: Props) {
+export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats, unread, errors, titles }: Props) {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -261,9 +259,9 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
   const hasFav = (id: string) => favs.includes(id);
   /** поиск по названию и папке */
   const [q, setQ] = useState("");
-  /** фильтр списка: все / активные / закрытые / архив (архив — только OpenCode) */
+  /** фильтр списка: все / активные / закрытые / архив */
   const [filter, setFilter] = useState<Filter>("all");
-  /** «только что закончилось» по поллингу (для Omnirush, где нет SSE; для OpenCode — страховка) */
+  /** «только что закончилось» по поллингу (страховка, если SSE что-то пропустил) */
   const [justDone, setJustDone] = useState<Set<string>>(new Set());
   const prevActiveRef = useRef<Set<string> | null>(null);
   // — меню карточки (долгий тап): переименовать / архив / удалить —
@@ -300,26 +298,21 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
     .map((id) => favById.get(id))
     .filter((it): it is SessionItem => it !== undefined);
 
-  // при смене сервера сбрасываем фильтр (архив у Omnirush не существует)
-  useEffect(() => {
-    setFilter("all");
-  }, [serverKind]);
-
-  // избранное чатов этого сервера — живёт только на телефоне;
+  // избранное чатов — живёт только на телефоне;
   // ПОРЯДОК массива = порядок секции «Избранное» (перетаскивание ручкой)
   useEffect(() => {
     (async () => {
-      const ids = await AsyncStorage.getChatFavs(serverKind).catch(() => [] as string[]);
+      const ids = await AsyncStorage.getChatFavs("opencode").catch(() => [] as string[]);
       // дедупликация (ручной JSON / старая версия могли дать повторы)
       setFavs([...new Set(ids)]);
     })();
-  }, [serverKind]);
+  }, []);
 
   const toggleFav = async (id: string) => {
     const next = favs.includes(id) ? favs.filter((x) => x !== id) : [...favs, id];
     setFavs(next);
     try {
-      await AsyncStorage.saveChatFavs(serverKind, next);
+      await AsyncStorage.saveChatFavs("opencode", next);
     } catch {
       /* ignore */
     }
@@ -333,7 +326,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
     let i = 0;
     const next = favs.map((k) => (shownSet.has(k) ? shownIds[i++] : k));
     setFavs(next);
-    AsyncStorage.saveChatFavs(serverKind, next).catch(() => {});
+    AsyncStorage.saveChatFavs("opencode", next).catch(() => {});
   };
 
   const openRustDesk = () => {
@@ -346,7 +339,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const archived = serverKind === "opencode" && filter === "archived";
+      const archived = filter === "archived";
       const [s, activeIDs, perms] = await Promise.all([
         api.sessions(archived),
         api.sessionsActive().catch(() => [] as string[]),
@@ -382,7 +375,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
       setLoading(false);
       setRefreshing(false);
     }
-  }, [api, serverKind, filter]);
+  }, [api, filter]);
 
   useEffect(() => {
     load();
@@ -470,11 +463,9 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
   };
 
   const swipeAction: SwipeAction | null =
-    serverKind === "opencode"
-      ? filter === "archived"
-        ? { label: "Вернуть", icon: "archive-outline", color: colors.accentDark }
-        : { label: "В архив", icon: "archive-outline", color: colors.danger }
-      : null;
+    filter === "archived"
+      ? { label: "Вернуть", icon: "archive-outline", color: colors.accentDark }
+      : { label: "В архив", icon: "archive-outline", color: colors.danger };
 
   // — перетаскивание избранного: скролл-контейнер, автоскролл у краёв —
   const listRef = useRef<any>(null);
@@ -493,7 +484,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
   return (
     <View style={s.wrap}>
       <View style={s.header}>
-        <Text style={s.title}>{serverKind === "omnirush" ? "Чаты Omnirush" : "Сессии OpenCode"}</Text>
+        <Text style={s.title}>Сессии OpenCode</Text>
         <View style={s.headerBtns}>
           {conn === false && (
             <View style={[s.badge, { borderColor: colors.danger }]}>
@@ -533,14 +524,14 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
         </Pressable>
       )}
 
-      {/* фильтр: Все / Активные / Закрытые / Архив (архив — только OpenCode) */}
+      {/* фильтр: Все / Активные / Закрытые / Архив */}
       <View style={s.filterRow}>
         {(
           [
             ["all", "Все"],
             ["active", "Активные"],
             ["closed", "Закрытые"],
-            ...(serverKind === "opencode" ? ([["archived", "Архив"]] as [Filter, string][]) : []),
+            ["archived", "Архив"],
           ] as [Filter, string][]
         ).map(([f, label]) => (
           <Pressable key={f} style={[s.filterChip, filter === f && s.filterChipOn]} onPress={() => setFilter(f)}>
@@ -634,7 +625,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
                         setJustDone((prev) => (prev.has(it.id) ? new Set([...prev].filter((x) => x !== it.id)) : prev));
                         onOpen(it.id, it.directory);
                       }}
-                      onLongPress={serverKind === "opencode" ? () => setMenuFor(it) : undefined}
+                      onLongPress={() => setMenuFor(it)}
                       onFav={() => toggleFav(it.id)}
                       onAction={() => toggleArchive(it, filter !== "archived")}
                     />
@@ -659,7 +650,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
                   setJustDone((prev) => (prev.has(it.id) ? new Set([...prev].filter((x) => x !== it.id)) : prev));
                   onOpen(it.id, it.directory);
                 }}
-                onLongPress={serverKind === "opencode" ? () => setMenuFor(it) : undefined}
+                onLongPress={() => setMenuFor(it)}
                 onFav={() => toggleFav(it.id)}
                 onAction={() => toggleArchive(it, filter !== "archived")}
               />
@@ -671,8 +662,6 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
                 ? "Все чаты в избранном."
                 : filter === "archived"
                 ? "Архив пуст. Свайпни карточку влево — сессия уйдёт сюда."
-                : serverKind === "omnirush"
-                ? "Чатов пока нет. Нажми «+» вверху, чтобы создать.\n\nЧаты из TUI Omnirush на ноуте появятся здесь автоматически."
                 : "Сессий пока нет. Нажми «+» вверху, чтобы создать.\n\nСессии, созданные в TUI на ноуте, тоже появятся здесь после обновления."}
             </Text>
           }
@@ -680,7 +669,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
         </View>
       )}
 
-      {/* меню карточки: долгий тап (только OpenCode — у форка нет архива/переименования/удаления) */}
+      {/* меню карточки: долгий тап (переименовать / архив / удалить) */}
       <Modal visible={menuFor !== null} transparent animationType="fade" onRequestClose={() => setMenuFor(null)}>
         <Pressable style={s.overlay} onPress={() => setMenuFor(null)}>
           <View style={s.modal}>
@@ -783,9 +772,7 @@ export default function HomeScreen({ api, serverKind, conn, onOpen, onSettings, 
                   ListEmptyComponent={<Text style={s.empty}>Проектов не найдено — создай их в TUI</Text>}
                 />
                 <Text style={s.cardDir}>
-                  {serverKind === "omnirush"
-                    ? "Папки берутся из твоих чатов Omnirush на ноуте."
-                    : "Список папок берётся из проектов, открытых в OpenCode на ноуте."}
+                  Список папок берётся из проектов, открытых в OpenCode на ноуте.
                 </Text>
               </>
             )}

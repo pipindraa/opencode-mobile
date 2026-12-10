@@ -42,7 +42,7 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
   const [monOn, setMonOn] = useState(false);
   const [monBusy, setMonBusy] = useState(false);
   const [monErr, setMonErr] = useState<string | null>(null);
-  // — быстрые фразы: общие для обоих серверов, чипы над полем ввода в чате —
+  // — быстрые фразы: чипы над полем ввода в чате —
   const [phrases, setPhrases] = useState<string[]>([]);
   const [phraseEdit, setPhraseEdit] = useState(false);
   const [phraseDraft, setPhraseDraft] = useState<string[]>([]);
@@ -84,8 +84,8 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
           setMonErr("Сначала введи адрес и пароль сервера");
           return;
         }
-        // монитор пока только для сервера OpenCode (у форка свой статусный эндпоинт)
-        const ok = await monitor.start(url.trim(), password.trim(), "opencode");
+        // монитор держит REST-сервер OpenCode
+        const ok = await monitor.start(url.trim(), password.trim());
         setMonOn(ok);
         if (!ok) setMonErr("Не удалось запустить монитор — попробуй ещё раз");
       } else {
@@ -298,7 +298,7 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
 
         <Text style={s.section}>Быстрые фразы</Text>
         <Text style={s.meta}>
-          Готовые ответы-чипы над полем ввода в чате (общие для обоих серверов). Тап по чипу
+          Готовые ответы-чипы над полем ввода в чате. Тап по чипу
           дописывает фразу к сообщению.
         </Text>
         <View style={s.phraseList}>

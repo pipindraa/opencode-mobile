@@ -7,7 +7,7 @@ import {
   FlatList,
   ActivityIndicator,
 } from "react-native";
-import { OpenCodeApi, ServerKind } from "../api";
+import { OpenCodeApi } from "../api";
 import { colors, spacing, fontSize } from "../theme";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -19,13 +19,11 @@ import { Ionicons } from "@expo/vector-icons";
  *  - неделя: 7 строк по дням, тап по дню → сегмент «День» на эту дату.
  *
  * Источник: v2-эндпоинт /api/experimental/session/stats (по дню — отдельные
- * вызовы). У Omnirush эндпоинта нет — считаем сами по сообщениям сессий.
- * Токены дня по чату: сообщения с time.created в пределах дня.
+ * вызовы). Токены дня по чату: сообщения с time.created в пределах дня.
  */
 
 interface Props {
   api: OpenCodeApi;
-  serverKind: ServerKind;
   onBack: () => void;
 }
 
@@ -83,7 +81,7 @@ function fmtCost(c: any): string {
   return "$" + (v >= 1 ? v.toFixed(2) : v.toFixed(4));
 }
 
-export default function StatsScreen({ api, serverKind, onBack }: Props) {
+export default function StatsScreen({ api, onBack }: Props) {
   const [seg, setSeg] = useState<Seg>("day");
   const [dayTs, setDayTs] = useState<number>(() => dayStartOf(Date.now()));
   const [dayTotals, setDayTotals] = useState<DayTotals | null>(null);
@@ -101,7 +99,7 @@ export default function StatsScreen({ api, serverKind, onBack }: Props) {
     async (from: number, to: number, limit = 10): Promise<ChatRow[]> => {
       const lists = await Promise.all([
         api.sessions(false, 200).catch(() => [] as any[]),
-        api.omni ? Promise.resolve([] as any[]) : api.sessions(true, 200).catch(() => [] as any[]),
+        api.sessions(true, 200).catch(() => [] as any[]),
       ]);
       const seen = new Set<string>();
       const cands: { id: string; title: string; directory: string; timeCreated: number; timeUpdated: number }[] = [];
@@ -140,24 +138,17 @@ export default function StatsScreen({ api, serverKind, onBack }: Props) {
       setDayTotals(null);
       setChatRows(null);
       try {
-        if (!api.omni) {
-          const st: any = await api.sessionStats(from, to);
-          setDayTotals({
-            output: Number(st?.tokens?.output ?? 0) || 0,
-            input: Number(st?.tokens?.input ?? 0) || 0,
-            reasoning: Number(st?.tokens?.reasoning ?? 0) || 0,
-            cacheRead: Number(st?.tokens?.cache?.read ?? 0) || 0,
-            cost: Number(st?.cost ?? 0) || 0,
-            prompts: Number(st?.prompts ?? 0) || 0,
-          });
-        }
+        const st: any = await api.sessionStats(from, to);
+        setDayTotals({
+          output: Number(st?.tokens?.output ?? 0) || 0,
+          input: Number(st?.tokens?.input ?? 0) || 0,
+          reasoning: Number(st?.tokens?.reasoning ?? 0) || 0,
+          cacheRead: Number(st?.tokens?.cache?.read ?? 0) || 0,
+          cost: Number(st?.cost ?? 0) || 0,
+          prompts: Number(st?.prompts ?? 0) || 0,
+        });
         const rows = await chatBreakdown(from, to);
         setChatRows(rows);
-        if (api.omni) {
-          const sum = rows.reduce((acc, r) => acc + r.output, 0);
-          setDayTotals((prev) => prev ?? { output: sum, input: 0, reasoning: 0, cacheRead: 0, cost: 0, prompts: 0 });
-          // у форка входные токены не считаем — только то, что просили (output)
-        }
       } catch (e: any) {
         setError(e?.message ?? String(e));
       } finally {
@@ -167,66 +158,29 @@ export default function StatsScreen({ api, serverKind, onBack }: Props) {
     [api, chatBreakdown]
   );
 
-  /** неделя: v2 — 7 stats-вызовов по дню; форк — один проход по сообщениям */
+  /** неделя: 7 stats-вызовов по дню */
   const loadWeek = useCallback(async () => {
     setLoading(true);
     setError(null);
     setWeek(null);
     try {
       const start = dayStartOf(Date.now()) - 6 * DAY_MS;
-      if (!api.omni) {
-        const days: DayTotals[] = [];
-        for (let i = 0; i < 7; i++) {
-          const from = start + i * DAY_MS;
-          const to = from + DAY_MS;
-          try {
-            const st: any = await api.sessionStats(from, to);
-            days.push({
-              output: Number(st?.tokens?.output ?? 0) || 0,
-              input: Number(st?.tokens?.input ?? 0) || 0,
-              reasoning: 0,
-              cacheRead: 0,
-              cost: Number(st?.cost ?? 0) || 0,
-              prompts: Number(st?.prompts ?? 0) || 0,
-            });
-          } catch {
-            days.push({ output: 0, input: 0, reasoning: 0, cacheRead: 0, cost: 0, prompts: 0 });
-          }
-        }
-        setWeek(days);
-        return;
-      }
-      // форк: сообщения сессий недели → по дням
-      const lists = await Promise.all([
-        api.sessions(false, 200).catch(() => [] as any[]),
-        api.sessions(true, 200).catch(() => [] as any[]),
-      ]);
-      const seen = new Set<string>();
-      const cands = [...lists[0], ...lists[1]].filter((s) => {
-        if (seen.has(s.id)) return false;
-        seen.add(s.id);
-        return s.timeUpdated >= start;
-      });
-      cands.sort((a, b) => b.timeUpdated - a.timeUpdated);
-      const days: DayTotals[] = Array.from({ length: 7 }, () => ({
-        output: 0,
-        input: 0,
-        reasoning: 0,
-        cacheRead: 0,
-        cost: 0,
-        prompts: 0,
-      }));
-      for (const s of cands.slice(0, 15)) {
+      const days: DayTotals[] = [];
+      for (let i = 0; i < 7; i++) {
+        const from = start + i * DAY_MS;
+        const to = from + DAY_MS;
         try {
-          const msgs = await api.rawMessages(s.id, 500);
-          for (const m of msgs) {
-            const info = m?.info ?? m;
-            const t = Number(info?.time?.created ?? 0) || 0;
-            const idx = Math.floor((t - start) / DAY_MS);
-            if (idx >= 0 && idx < 7) days[idx].output += Number(info?.tokens?.output ?? 0) || 0;
-          }
+          const st: any = await api.sessionStats(from, to);
+          days.push({
+            output: Number(st?.tokens?.output ?? 0) || 0,
+            input: Number(st?.tokens?.input ?? 0) || 0,
+            reasoning: 0,
+            cacheRead: 0,
+            cost: Number(st?.cost ?? 0) || 0,
+            prompts: Number(st?.prompts ?? 0) || 0,
+          });
         } catch {
-          /* пропускаем */
+          days.push({ output: 0, input: 0, reasoning: 0, cacheRead: 0, cost: 0, prompts: 0 });
         }
       }
       setWeek(days);

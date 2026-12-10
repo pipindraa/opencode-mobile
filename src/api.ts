@@ -180,14 +180,12 @@ export function formErrorText(e: unknown, form?: QuestionForm | null): string {
   return raw || "Не удалось отправить ответ";
 }
 
-/** Какой сервер за API: OpenCode v2 или движок-форк Omnirush (мост на ноуте) */
-export type ServerKind = "opencode" | "omnirush";
+/** Ключ локального хранилища на телефоне: сервер остался один — OpenCode. */
+export type ServerKind = "opencode";
 
 export interface ApiConfig {
   baseURL: string;
   password: string;
-  /** по умолчанию "opencode" — обычный сервер OpenCode v2 */
-  flavor?: ServerKind;
 }
 
 export class ApiError extends Error {
@@ -283,7 +281,6 @@ function looksLikeInternalDump(text: string): boolean {
   if (text.includes("<server name=") && text.includes("tools[\"")) return true;
   if (text.startsWith("Instructions from:")) return true;
   if (text.includes("# codebase-memory-mcp:start") || text.includes("mcp_instructions")) return true;
-  if (text.includes("# OmniRush session-quality")) return true;
   if (text.includes("<mcp_instructions>") || text.includes("EGULA OBLIGATORIA")) return true;
   return false;
 }
@@ -376,7 +373,6 @@ const MODEL_STATE_PATH = "C:/Users/kiril/.local/state/opencode/model.json";
 const PHONE_MARKER = "C:/Users/kiril/.local/state/opencode/phone-prompt.marker";
 /** куда складывать картинки с телефона, чтобы сервер мог их открыть */
 const UPLOAD_DIR = "C:/Users/kiril/.local/state/opencode/uploads";
-const OMNI_UPLOAD_DIR = "C:/Users/kiril/.local/state/opencode/uploads";
 
 /** base64 → байты: atob в Hermes есть, но bytes нужны для бинарного тела */
 function base64ToBytes(b64: string): number[] {
@@ -393,9 +389,6 @@ function base64ToBytes(b64: string): number[] {
   }
   return out;
 }
-/** рабочая папка движка-моста Omnirush (куда создаются новые сессии без папки) */
-const OMNI_HOME_DIR = "C:\\Users\\kiril";
-
 class OpenCodeApi {
   cfg: ApiConfig;
 
@@ -407,13 +400,8 @@ class OpenCodeApi {
 
   /** кэш списка сессий: его читают при каждом рендере, а фетчить каждый раз накладно */
   private memoSessions: { at: number; data: { id: string; title: string; directory: string; timeCreated: number }[] } | null;
-  /** кэш /config — у форка там модели и провайдеры */
+  /** кэш /config — там модели и провайдеры */
   private memoConfig: { at: number; data: any } | null;
-
-  /** true — этот клиент говорит с движком Omnirush (форк opencode v1.18.32) */
-  get omni(): boolean {
-    return this.cfg.flavor === "omnirush";
-  }
 
   get base(): string {
     return this.cfg.baseURL.replace(/\/+$/, "");
@@ -460,27 +448,11 @@ class OpenCodeApi {
   // ---- доменные методы ----
 
   info() {
-    // у форка нет /api/info — /config всегда отвечает 200
-    return this.req(this.omni ? "/config" : "/api/info");
+    return this.req("/api/info");
   }
 
   /** список проектов (для выбора директории новой сессии). Путь в `canonical` */
   async projects(): Promise<{ directory: string; title: string }[]> {
-    if (this.omni) {
-      // у форка нет эндпоинта проектов — папки берём из существующих чатов + дом движка
-      const sessions = await this.sessions();
-      const dirs = [OMNI_HOME_DIR, ...sessions.map((x) => x.directory)];
-      const seen = new Set<string>();
-      const out: { directory: string; title: string }[] = [];
-      for (const dir of dirs) {
-        const d = String(dir ?? "").trim();
-        if (!d || seen.has(d)) continue;
-        seen.add(d);
-        const title = d.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? d;
-        out.push({ directory: d, title });
-      }
-      return out;
-    }
     const data = await this.req("/api/project");
     const seen = new Set<string>();
     const out: { directory: string; title: string }[] = [];
@@ -506,21 +478,18 @@ class OpenCodeApi {
     }));
   }
 
-  /** переименовать сессию (PATCH /api/session/{id} — v2; у форка эндпоинта нет) */
+  /** переименовать сессию (PATCH /api/session/{id} — v2) */
   async renameSession(sessionID: string, title: string): Promise<void> {
-    if (this.omni) throw new ApiError("У Omnirush нет переименования сессий");
     await this.req(`/api/session/${sessionID}`, { method: "PATCH", json: { title } });
   }
 
   /** в архив / из архива (серверное поле archived, v2) */
   async setArchived(sessionID: string, archived: boolean): Promise<void> {
-    if (this.omni) throw new ApiError("У Omnirush нет архива сессий");
     await this.req(`/api/session/${sessionID}`, { method: "PATCH", json: { archived } });
   }
 
   /** удалить сессию (v2: DELETE /api/session/{id} → 204) */
   async deleteSession(sessionID: string): Promise<void> {
-    if (this.omni) throw new ApiError("У Omnirush нет удаления сессий");
     await this.req(`/api/session/${sessionID}`, { method: "DELETE", json: {} });
   }
 
@@ -528,10 +497,8 @@ class OpenCodeApi {
    * Агрегированная статика за период (v2: /api/experimental/session/stats).
    * from/to — мс. Возвращает tokens {input,output,reasoning,cache}, cost,
    * activity[{date,steps}], models[{model,steps,tokens,cost}], сессии/промпты.
-   * У форка эндпоинта нет → null (экран считает сам по сообщениям).
    */
   async sessionStats(fromMs: number, toMs: number): Promise<any | null> {
-    if (this.omni) return null;
     const res: any = await this.req(`/api/experimental/session/stats?from=${fromMs}&to=${toMs}`);
     return res?.data ?? res;
   }
@@ -539,27 +506,15 @@ class OpenCodeApi {
   /**
    * Сырые сообщения сессии (для статистики): нужен tokens/cost/time у каждого.
    * Форма: {id, time:{created}, type, content[], tokens:{input,output,reasoning,cache:{read,write}}, cost}
-   * (у форка — {info:{...}, parts:[...]}; парсер defensive).
    * Лимит сервера — 200 (больше отдаёт 400), поэтому ограничиваем до 200.
    */
   async rawMessages(sessionID: string, limit = 200): Promise<any[]> {
     const cap = Math.max(1, Math.min(limit, 200));
-    const path = this.omni
-      ? `/session/${sessionID}/message?limit=${cap}`
-      : `/api/session/${sessionID}/message?limit=${cap}`;
-    const data = await this.req(path);
+    const data = await this.req(`/api/session/${sessionID}/message?limit=${cap}`);
     return extractList(data);
   }
 
   async sessionsActive(): Promise<string[]> {
-    if (this.omni) {
-      // форк: { sesId: { type: "busy" } }, пустой объект когда всё idle
-      const data: any = await this.req("/session/status");
-      if (data && typeof data === "object" && !Array.isArray(data)) {
-        return Object.keys(data);
-      }
-      return [];
-    }
     // v2: {data: {ses_id: {type: "running"}}} — ОБЪЕКТ, не массив
     // (был баг: ждали массив → [] → busy=false → кнопка Стоп исчезала)
     const data: any = await this.req("/api/session/active");
@@ -582,11 +537,8 @@ class OpenCodeApi {
   }
 
   async messages(sessionID: string, limit = 80): Promise<RenderMessage[]> {
-    // форк: сообщения только через v1-путь; limit отдаёт ПОСЛЕДНИЕ N (формат {info,parts})
-    const path = this.omni
-      ? `/session/${sessionID}/message?limit=${limit}`
-      : `/api/session/${sessionID}/message?limit=${limit}`;
-    const data = await this.req(path);
+    // limit отдаёт ПОСЛЕДНИЕ N сообщений
+    const data = await this.req(`/api/session/${sessionID}/message?limit=${limit}`);
     return extractList(data)
       .map(parseMessage)
       .filter((x: any): x is RenderMessage => !!x);
@@ -598,7 +550,6 @@ class OpenCodeApi {
    * order — время появления в чате.
    */
   async sessionFiles(sessionID: string, limit = 200): Promise<{ path: string; last: number }[]> {
-    if (this.omni) return [];
     const data: any = await this.req(`/api/session/${sessionID}/message?limit=${limit}`);
     const msgs = extractList(data);
     const seen = new Map<string, number>();
@@ -634,7 +585,7 @@ class OpenCodeApi {
   async uploadFile(uri: string, filename: string, mime: string): Promise<string> {
     const b64 = await FileSystem.readAsStringAsync(uri, { encoding: EncodingType.Base64 });
     // сервер пишет файл к себе: file:// телефона ему недоступен
-    const dir = this.omni ? OMNI_UPLOAD_DIR : UPLOAD_DIR;
+    const dir = UPLOAD_DIR;
     const path = `${dir}/${Date.now()}-${filename.replace(/[^\w.-]/g, "_")}`;
     const res = await fetch(`${this.base}/api/experimental/fs/write?path=${encodeURIComponent(path)}`, {
       method: "POST",
@@ -646,15 +597,6 @@ class OpenCodeApi {
   }
 
   async prompt(sessionID: string, text: string, delivery?: "steer" | "queue", files?: PromptFile[]): Promise<void> {
-    const fileParts = (files ?? []).map((f) => ({ type: "file" as const, mime: f.mime, filename: f.filename, url: f.url }));
-    // форк: prompt_async c PromptInput {parts}; очередей/steer нет, маркер не нужен
-    if (this.omni) {
-      const parts: any[] = [];
-      if (text) parts.push({ type: "text", text });
-      parts.push(...fileParts);
-      await this.req(`/session/${sessionID}/prompt_async`, { method: "POST", json: { parts } });
-      return;
-    }
     // маркер для рестартера на ноуте: "только что было сообщение с телефона"
     try {
       await this.req(`/api/experimental/fs/write?path=${encodeURIComponent(PHONE_MARKER)}`, {
@@ -674,9 +616,7 @@ class OpenCodeApi {
 
   /** остановить текущий запрос агента (аналог Esc Esc в TUI) */
   async abort(sessionID: string): Promise<void> {
-    // форк: /session/{id}/abort (проверено — 200); v2: /api/session/{id}/interrupt
-    const path = this.omni ? `/session/${sessionID}/abort` : `/api/session/${sessionID}/interrupt`;
-    await this.req(path, { method: "POST", json: {} });
+    await this.req(`/api/session/${sessionID}/interrupt`, { method: "POST", json: {} });
   }
 
   async interrupt(sessionID: string): Promise<void> {
@@ -685,11 +625,6 @@ class OpenCodeApi {
 
   /** откатить чат до сообщения messageID (всё после него убирается из контекста) */
   async revert(sessionID: string, messageID: string): Promise<void> {
-    // форк: один эндпоинт; v2: две ступени — stage, потом commit
-    if (this.omni) {
-      await this.req(`/session/${sessionID}/revert`, { method: "POST", json: { messageID } });
-      return;
-    }
     const stage = () =>
       this.req(`/api/session/${sessionID}/revert/stage`, { method: "POST", json: { messageID } });
     try {
@@ -709,8 +644,7 @@ class OpenCodeApi {
 
   /** отменить сделанный откат (кнопка «Вернуть») */
   async unrevert(sessionID: string): Promise<void> {
-    const path = this.omni ? `/session/${sessionID}/unrevert` : `/api/session/${sessionID}/unrevert`;
-    await this.req(path, { method: "POST", json: {} });
+    await this.req(`/api/session/${sessionID}/unrevert`, { method: "POST", json: {} });
   }
 
   /** сведения о сессии для заголовка чата — без тяжёлых полей */
@@ -727,23 +661,6 @@ class OpenCodeApi {
 
   /** доступные модели: {id, providerID, name, variants} */
   async models(): Promise<{ id: string; providerID: string; name: string; variants: string[] }[]> {
-    if (this.omni) {
-      // /api/model у форка не знает собственного провайдера — берём из /config
-      const cfg: any = await this.req("/config");
-      const models = cfg?.provider?.omnirush?.models ?? {};
-      const out: { id: string; providerID: string; name: string; variants: string[] }[] = [];
-      for (const [id, raw] of Object.entries(models)) {
-        const m: any = raw ?? {};
-        const variants =
-          m.variants && typeof m.variants === "object" && !Array.isArray(m.variants)
-            ? Object.entries(m.variants)
-                .filter(([, v]) => !(v as any)?.disabled)
-                .map(([k]) => k)
-            : [];
-        out.push({ id, providerID: "omnirush", name: String(m.name ?? id), variants });
-      }
-      return out;
-    }
     const data = await this.req("/api/model");
     return extractList(data).map((m: any) => ({
       id: String(m?.modelID ?? m?.id ?? ""),

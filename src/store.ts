@@ -4,7 +4,7 @@ import type { ServerKind } from "./api";
 
 const PREFIX = "oc_remote.";
 
-type SettingKey = "url" | "password" | "omniUrl" | "omniPassword" | "updateRepo";
+type SettingKey = "url" | "password" | "updateRepo";
 
 export const AsyncStorage = {
   async get(key: SettingKey): Promise<string> {
@@ -26,7 +26,7 @@ export const AsyncStorage = {
   async saveFavorites(keys: string[]): Promise<void> {
     await AsyncStorageInternal.setItem(PREFIX + "favorites", JSON.stringify(keys));
   },
-  /** фэйвориты чатов — у каждого сервера свои (id сессий), живут только на телефоне */
+  /** фэйвориты чатов — id сессий, живут только на телефоне */
   async getChatFavs(server: ServerKind): Promise<string[]> {
     try {
       const raw = await AsyncStorageInternal.getItem(PREFIX + "chatFavs." + server);
@@ -69,7 +69,7 @@ export const AsyncStorage = {
       /* черновик не критичен */
     }
   },
-  /** быстрые фразы: чипы над полем ввода (общие для обоих серверов) */
+  /** быстрые фразы: чипы над полем ввода */
   async getQuickPhrases(): Promise<string[]> {
     try {
       const raw = await AsyncStorageInternal.getItem(PREFIX + "quickPhrases");

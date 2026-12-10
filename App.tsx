@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import { Platform, Pressable, StatusBar as RNStatusBar, AppState, StyleSheet, Text, View } from "react-native";
+import { Platform, StatusBar as RNStatusBar, AppState, View } from "react-native";
 import { AsyncStorage } from "./src/store";
-import { OpenCodeApi, ServerKind, basicAuthHeader } from "./src/api";
+import { OpenCodeApi, basicAuthHeader } from "./src/api";
 import { events, BusEvent } from "./src/events";
 import { initNotifications, notify, onTapped } from "./src/notifications";
 import SetupScreen from "./src/screens/SetupScreen";
@@ -10,21 +10,16 @@ import HomeScreen from "./src/screens/HomeScreen";
 import ChatScreen from "./src/screens/ChatScreen";
 import StatsScreen from "./src/screens/StatsScreen";
 import { monitor } from "./src/monitor";
-import { colors, spacing, fontSize } from "./src/theme";
+import { colors } from "./src/theme";
 
 type Screen = "setup" | "home" | "chat" | "stats";
 
 const DEFAULT_URL = "http://100.125.84.47:4097";
-const DEFAULT_OMNI_URL = "http://100.125.84.47:4099";
-const DEFAULT_OMNI_PASSWORD = "KaTvSEPUXxycMPmmL1vz4P2bg5EZRIm9";
 
 export default function App() {
   const [screen, setScreen] = useState<Screen | null>(null); // null = грузимся
-  const [tab, setTab] = useState<ServerKind>("opencode");
   const [api, setApi] = useState<OpenCodeApi | null>(null); // сервер OpenCode
-  const [omniApi, setOmniApi] = useState<OpenCodeApi | null>(null); // мост Omnirush
   const [currentSession, setCurrentSession] = useState<{ id: string; directory: string } | null>(null);
-  const [chatTab, setChatTab] = useState<ServerKind>("opencode");
   const [saved, setSaved] = useState<{ url: string; password: string }>({
     url: "",
     password: "",
@@ -35,8 +30,8 @@ export default function App() {
   const [errors, setErrors] = useState<Set<string>>(new Set()); // красная точка: была ошибка
   const [titles, setTitles] = useState<Record<string, string>>({}); // свежие имена из session.renamed
   const curSessionRef = useRef<string | null>(null); // id открытого чата (null — на списке)
-  // — связь: пингуем серверы, список/чат показывают индикатор и ресинкаются —
-  const [conn, setConn] = useState<Record<ServerKind, boolean>>({ opencode: true, omnirush: true });
+  // — связь: пингуем сервер, список/чат показывают индикатор и ресинкаются —
+  const [conn, setConn] = useState<boolean>(true);
 
   const applyUnread = (next: Set<string>) => {
     unreadRef.current = next;
@@ -46,11 +41,6 @@ export default function App() {
 
   useEffect(() => {
     (async () => {
-      // мост Omnirush: адрес/пароль по умолчанию, в хранилище — только переопределение
-      const omniUrl = (await AsyncStorage.get("omniUrl")) || DEFAULT_OMNI_URL;
-      const omniPassword = (await AsyncStorage.get("omniPassword")) || DEFAULT_OMNI_PASSWORD;
-      setOmniApi(new OpenCodeApi({ baseURL: omniUrl, password: omniPassword, flavor: "omnirush" }));
-
       const url = await AsyncStorage.get("url");
       const password = await AsyncStorage.get("password");
       if (url && password) {
@@ -63,8 +53,7 @@ export default function App() {
     })();
   }, []);
 
-  // живой поток событий OpenCode (SSE): запускаем, пока выбран сервер OpenCode.
-  // Для Omnirush-форка события не запускаем — там остаётся поллинг.
+  // живой поток событий OpenCode (SSE)
   useEffect(() => {
     if (!api) return;
     events.start(api.base, basicAuthHeader(api.cfg.password));
@@ -171,22 +160,19 @@ export default function App() {
     initNotifications();
   }, [api]);
 
-  // пинг связи: каждые 15с спрашиваем каждого сервера, жив ли (лёгкий info-эндпоинт)
+  // пинг связи: каждые 15с спрашиваем сервер, жив ли (лёгкий info-эндпоинт)
   useEffect(() => {
     let alive = true;
-    const ping = async (a: OpenCodeApi | null): Promise<boolean> => {
-      if (!a) return false;
-      try {
-        await a.info();
-        return true;
-      } catch {
-        return false;
-      }
-    };
     const tick = async () => {
-      const [o, om] = await Promise.all([ping(api), ping(omniApi)]);
-      if (!alive) return;
-      setConn((prev) => (prev.opencode === o && prev.omnirush === om ? prev : { opencode: o, omnirush: om }));
+      if (!api) return;
+      let ok = false;
+      try {
+        await api.info();
+        ok = true;
+      } catch {
+        ok = false;
+      }
+      if (alive) setConn((prev) => (prev === ok ? prev : ok));
     };
     tick();
     const t = setInterval(tick, 15000);
@@ -194,7 +180,7 @@ export default function App() {
       alive = false;
       clearInterval(t);
     };
-  }, [api, omniApi]);
+  }, [api]);
 
   // передний/фоновый план: нативному монитору (впереди баннеры шлёт сам JS, не дублировать)
   useEffect(() => {
@@ -214,8 +200,6 @@ export default function App() {
         const s = await api.sessionInfo(sid).catch(() => null);
         curSessionRef.current = sid;
         setCurrentSession({ id: sid, directory: s?.directory ? String(s.directory) : "" });
-        setChatTab("opencode");
-        setTab("opencode");
         setScreen("chat");
         markRead(sid);
       })();
@@ -255,14 +239,10 @@ export default function App() {
     );
   }
 
-  const homeApi = tab === "omnirush" ? omniApi : api;
-  const chatApi = chatTab === "omnirush" ? omniApi : api;
-
   // открыть чат: запоминаем «какой открыт» (события не должны дублировать баннерами) и снимаем точки
-  const openChat = (sessionID: string, directory: string, kind: ServerKind) => {
+  const openChat = (sessionID: string, directory: string) => {
     curSessionRef.current = sessionID;
     setCurrentSession({ id: sessionID, directory });
-    setChatTab(kind);
     setScreen("chat");
     markRead(sessionID);
   };
@@ -274,74 +254,33 @@ export default function App() {
 
   return (
     <Root>
-      {screen === "chat" && currentSession && chatApi ? (
+      {screen === "chat" && currentSession ? (
         <ChatScreen
-          api={chatApi}
-          serverKind={chatTab}
+          api={api}
           sessionID={currentSession.id}
           directory={currentSession.directory}
           onBack={closeChat}
-          conn={conn[chatTab]}
+          conn={conn}
         />
-      ) : screen === "stats" && homeApi ? (
-        <StatsScreen api={homeApi} serverKind={tab} onBack={() => setScreen("home")} />
-      ) : homeApi ? (
+      ) : screen === "stats" ? (
+        <StatsScreen api={api} onBack={() => setScreen("home")} />
+      ) : (
         <View style={{ flex: 1 }}>
-          {/* flexShrink: 0 — список не должен выдавливать таббар за границу экрана */}
-          <View style={{ flex: 1, minHeight: 0, flexShrink: 1 }}>
-            <HomeScreen
-              key={tab}
-              api={homeApi}
-              serverKind={tab}
-              conn={conn[tab]}
-              unread={tab === "opencode" ? unread : undefined}
-              errors={tab === "opencode" ? errors : undefined}
-              titles={tab === "opencode" ? titles : undefined}
-              onOpen={(sessionID, directory) => openChat(sessionID, directory, tab)}
-              onSettings={tab === "opencode" ? () => setScreen("setup") : undefined}
-              onOpenStats={() => setScreen("stats")}
-            />
-          </View>
-          <TabBar tab={tab} onChange={setTab} />
+          <HomeScreen
+            api={api}
+            conn={conn}
+            unread={unread}
+            errors={errors}
+            titles={titles}
+            onOpen={(sessionID, directory) => openChat(sessionID, directory)}
+            onSettings={() => setScreen("setup")}
+            onOpenStats={() => setScreen("stats")}
+          />
         </View>
-      ) : null}
+      )}
     </Root>
   );
 }
-
-function TabBar({ tab, onChange }: { tab: ServerKind; onChange: (t: ServerKind) => void }) {
-  const tabs: { id: ServerKind; label: string }[] = [
-    { id: "opencode", label: "OpenCode" },
-    { id: "omnirush", label: "Omnirush" },
-  ];
-  return (
-    <View style={t.wrap}>
-      {tabs.map((x) => (
-        <Pressable key={x.id} style={[t.btn, tab === x.id && t.btnOn]} onPress={() => onChange(x.id)}>
-          <Text style={[t.txt, tab === x.id && t.txtOn]}>{x.label}</Text>
-        </Pressable>
-      ))}
-    </View>
-  );
-}
-
-const t = StyleSheet.create({
-  // высота фиксированным числом: minHeight+fleXShrink в Yoga не всегда считает размер,
-  // и таббар схлопывается в 0 (виден в дампе как [0,0][0,0])
-  wrap: {
-    flexDirection: "row",
-    height: 64,
-    flexGrow: 0,
-    flexShrink: 0,
-    backgroundColor: colors.surface,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-  },
-  btn: { flex: 1, alignItems: "center", justifyContent: "center" },
-  btnOn: { backgroundColor: colors.surface2 },
-  txt: { color: colors.textDim, fontSize: fontSize.m, fontWeight: "600" },
-  txtOn: { color: colors.text, fontWeight: "700" },
-});
 
 function Root({ children }: { children: React.ReactNode }) {
   // приложение рисуется edge-to-edge (на телефоне header уходил под часы и инпут под
