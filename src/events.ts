@@ -37,7 +37,7 @@
  *   permission.replied   {sessionID, requestID, reply}
  *   server.connected     {}
  */
-import { basicAuthHeader, type QuestionForm } from "./api";
+import { basicAuthHeader, normalizeQuestionForm, type QuestionForm } from "./api";
 
 /** Разрешение, которое просит агент (payload permission.asked) */
 export interface PermissionRequest {
@@ -372,31 +372,8 @@ class EventBus {
         return;
       // — формы-вопросы (инструмент question) —
       case "form.created": {
-        const f = d?.form ?? d;
-        if (f?.id && Array.isArray(f?.fields) && f.fields.length > 0) {
-          this.emit({
-            kind: "form",
-            form: {
-              id: String(f.id),
-              sessionID: String(f.sessionID ?? sid),
-              title: String(f.title ?? "Вопросы"),
-              fields: f.fields.map((fl: any) => ({
-                key: String(fl?.key ?? ""),
-                title: String(fl?.title ?? ""),
-                description: String(fl?.description ?? ""),
-                type: String(fl?.type ?? "string"),
-                custom: !!fl?.custom,
-                options: Array.isArray(fl?.options)
-                  ? fl.options.map((o: any) => ({
-                      value: String(o?.value ?? o?.label ?? ""),
-                      label: String(o?.label ?? o?.value ?? ""),
-                      description: typeof o?.description === "string" ? o.description : undefined,
-                    }))
-                  : [],
-              })),
-            },
-          });
-        }
+        const form = normalizeQuestionForm(d?.form ?? d, sid);
+        if (form) this.emit({ kind: "form", form });
         return;
       }
       case "form.replied":

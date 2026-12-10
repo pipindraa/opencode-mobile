@@ -12,24 +12,172 @@ export type Decision = "once" | "always" | "reject";
 
 /**
  * Форма-вопрос: инструмент `question` НЕ ходит через разрешения — он создаёт
- * FORM (SSE form.created). Каждый field — вопрос: options (варианты), type
- * "string" (один) / "multiselect" (несколько), custom — можно свой ответ.
- * Ответ — массив значений (labels вариантов ИЛИ свой текст) на ключ поля (q0, q1…).
- * Подтверждено живым сервером 2.2.4 (reply → 204, агент продолжает).
+ * FORM (SSE form.created). Каждый field — вопрос.
+ *
+ * ТИПЫ ЗНАЧЕНИЙ (схема Form.Field живого сервера 2.2.4, проверено запросами):
+ *   string       → СТРОКА (не массив!) — value варианта или свой текст;
+ *   multiselect  → массив строк (values вариантов);
+ *   boolean      → true/false (не "true" строкой);
+ *   number       → число (не "4.5" строкой);
+ *   integer      → целое число (7.5 → FormInvalidAnswerError);
+ *   external     → ссылка на внешний ответ (url), в answer не идёт.
+ * Обязательные (required) нельзя пропускать; необязательные можно не слать.
+ * `when` — условие показа поля ({key, op: eq|neq, value}).
  */
+export type FormValue = string | number | boolean | string[];
+
+export interface FormWhen {
+  key: string;
+  op: "eq" | "neq";
+  value: FormValue;
+}
+
 export interface QuestionField {
   key: string;
   title: string;
   description: string;
+  /** string | number | integer | boolean | multiselect | external */
   type: string;
   options: { value: string; label: string; description?: string }[];
   custom?: boolean;
+  required?: boolean;
+  /** поле не показывается (служебное) */
+  hidden?: boolean;
+  /** показывать только при выполнении условий */
+  when?: FormWhen[];
+  /** значение по умолчанию (тип зависит от поля) */
+  default?: FormValue;
+  placeholder?: string;
+  minimum?: number;
+  maximum?: number;
+  minItems?: number;
+  maxItems?: number;
+  minLength?: number;
+  maxLength?: number;
+  /** формат строки: email | uri | date | date-time */
+  format?: string;
+  /** для type=external */
+  url?: string;
 }
 export interface QuestionForm {
   id: string;
   sessionID: string;
   title: string;
   fields: QuestionField[];
+}
+
+function formNumber(v: unknown): number | undefined {
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+  if (typeof v === "string" && v.trim()) {
+    const n = Number(v.replace(",", "."));
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Приводит форму с сервера (SSE form.created / GET .../form) к QuestionForm.
+ * Одна нормализация на все входы — иначе поля теряли required/hidden/when/default,
+ * а `external` превращался в «string» без вариантов (ответить нельзя).
+ */
+export function normalizeQuestionForm(f: any, fallbackSessionID?: string): QuestionForm | null {
+  if (!f || typeof f !== "object") return null;
+  const id = String(f?.id ?? f?.formID ?? "");
+  if (!id) return null;
+  const fields: QuestionField[] = (Array.isArray(f?.fields) ? f.fields : [])
+    .map((fl: any): QuestionField => {
+      const when: FormWhen[] = Array.isArray(fl?.when)
+        ? fl.when
+            .map((w: any) => ({
+              key: String(w?.key ?? ""),
+              op: w?.op === "neq" ? ("neq" as const) : ("eq" as const),
+              value: w?.value,
+            }))
+            .filter((w: FormWhen) => w.key)
+        : [];
+      return {
+        key: String(fl?.key ?? ""),
+        title: String(fl?.title ?? ""),
+        description: String(fl?.description ?? ""),
+        type: String(fl?.type ?? "string").toLowerCase(),
+        custom: !!fl?.custom,
+        required: !!fl?.required,
+        hidden: !!fl?.hidden,
+        when: when.length > 0 ? when : undefined,
+        default: fl?.default,
+        placeholder: typeof fl?.placeholder === "string" ? fl.placeholder : undefined,
+        minimum: formNumber(fl?.minimum),
+        maximum: formNumber(fl?.maximum),
+        minItems: formNumber(fl?.minItems),
+        maxItems: formNumber(fl?.maxItems),
+        minLength: formNumber(fl?.minLength),
+        maxLength: formNumber(fl?.maxLength),
+        format: typeof fl?.format === "string" ? fl.format : undefined,
+        url: typeof fl?.url === "string" ? fl.url : undefined,
+        options: Array.isArray(fl?.options)
+          ? fl.options.map((o: any) => ({
+              value: String(o?.value ?? o?.label ?? ""),
+              label: String(o?.label ?? o?.value ?? ""),
+              description: typeof o?.description === "string" ? o.description : undefined,
+            }))
+          : [],
+      };
+    })
+    .filter((fl: QuestionField) => fl.key);
+  if (fields.length === 0) return null;
+  return {
+    id,
+    sessionID: String(f?.sessionID ?? fallbackSessionID ?? ""),
+    title: String(f?.title ?? "Вопросы"),
+    fields,
+  };
+}
+
+/**
+ * Понятный текст ошибки формы (сервер отвечает тегами вида
+ * "Expected string for form field: q0" — владельцу это ни о чём не говорит).
+ */
+export function formErrorText(e: unknown, form?: QuestionForm | null): string {
+  const raw = String((e as any)?.message ?? e ?? "");
+  const fieldKey = raw.split(":").pop()?.trim() ?? "";
+  const field = form?.fields.find((f) => f.key === fieldKey);
+  const name = field ? `«${field.title || field.key}»` : "";
+  if (/Missing required form field/i.test(raw)) return `Заполни обязательный вопрос ${name}`.trim();
+  if (/FormAlreadySettled/i.test(raw)) return "Этот вопрос уже закрыт — карточка убрана";
+  if (/FormNotFound/i.test(raw)) return "Вопрос уже неактуален — карточка убрана";
+  if (/Invalid option/i.test(raw)) return `Ответ ${name} не из списка — выбери вариант`.trim();
+  if (/Expected string array/i.test(raw)) return `Вопрос ${name} ждёт несколько вариантов`.trim();
+  if (/Expected boolean/i.test(raw)) return `Вопрос ${name} ждёт ответ Да/Нет`.trim();
+  if (/Expected integer/i.test(raw)) return `Вопрос ${name} ждёт целое число`.trim();
+  if (/Expected number/i.test(raw)) return `Вопрос ${name} ждёт число`.trim();
+  if (/Expected string/i.test(raw)) {
+    if (/email/i.test(raw)) return `Вопрос ${name} ждёт e-mail`.trim();
+    if (/uri/i.test(raw)) return `Вопрос ${name} ждёт ссылку`.trim();
+    if (/date-time|date/i.test(raw)) return `Вопрос ${name} ждёт дату`.trim();
+    return `Вопрос ${name} ждёт текстовый ответ`.trim();
+  }
+  if (/Too few selections/i.test(raw)) {
+    const min = field?.minItems;
+    return min ? `Выбери минимум ${min} вариант(а) в ${name}`.trim() : `Выбери больше вариантов в ${name}`.trim();
+  }
+  if (/Too many selections/i.test(raw)) return `Слишком много вариантов в ${name}`.trim();
+  if (/too small/i.test(raw)) {
+    const min = field?.minimum;
+    return min !== undefined ? `Значение ${name} должно быть не меньше ${min}`.trim() : `Слишком маленькое значение в ${name}`.trim();
+  }
+  if (/too large/i.test(raw)) {
+    const max = field?.maximum;
+    return max !== undefined ? `Значение ${name} должно быть не больше ${max}`.trim() : `Слишком большое значение в ${name}`.trim();
+  }
+  if (/too short/i.test(raw)) {
+    const min = field?.minLength;
+    return min ? `Слишком короткий ответ в ${name} (минимум ${min} симв.)`.trim() : `Слишком короткий ответ в ${name}`.trim();
+  }
+  if (/too long/i.test(raw)) {
+    const max = field?.maxLength;
+    return max ? `Слишком длинный ответ в ${name} (максимум ${max} симв.)`.trim() : `Слишком длинный ответ в ${name}`.trim();
+  }
+  return raw || "Не удалось отправить ответ";
 }
 
 /** Какой сервер за API: OpenCode v2 или движок-форк Omnirush (мост на ноуте) */
@@ -207,9 +355,15 @@ export function parseMessage(raw: any): RenderMessage | null {
     for (const f of filesRaw) {
       const name = String(f?.name ?? f?.filename ?? "файл");
       const mime = String(f?.mime ?? f?.mediaType ?? "application/octet-stream");
-      const url = usableUrl(f?.url) ?? usableUrl(f?.source?.uri);
-      const data = typeof f?.data === "string" ? f.data : undefined;
-      if (url || data) parts.push({ kind: "file", label: name, mime, url, data });
+      // Ответы message API v2 хранят вложения отдельно с payload в data.
+      // Иногда это полный data URI (например, data:image/png;base64,…), а
+      // не чистый base64: нормализуем его, чтобы не получить data:image/png;base64,data:image/…
+      const url = usableUrl(f?.url) ?? usableUrl(f?.source?.uri) ?? usableUrl(f?.uri);
+      const rawData = typeof f?.data === "string" ? f.data : undefined;
+      const dataUri = rawData?.match(/^data:([^;,]+);base64,(.*)$/s);
+      const data = dataUri ? dataUri[2] : rawData;
+      const normalizedMime = dataUri?.[1] ?? mime;
+      if (url || data) parts.push({ kind: "file", label: name, mime: normalizedMime, url, data });
     }
   }
   if (parts.length === 0) return null;
@@ -678,43 +832,29 @@ class OpenCodeApi {
   /**
    * Ожидающие формы-вопросы (инструмент question) этой сессии.
    * Живой формат (подтверждено): {data: [{id, sessionID, title, fields: [
-   * {key, title, description, type, options: [{value,label}], custom}]}]}
+   * {key, title, description, type, options: [{value,label}], custom,
+   *  required, hidden, when, default}]}]} — нормализуем через normalizeQuestionForm,
+   * чтобы required/hidden/when/default и external-поля не терялись.
    */
   async pendingForms(): Promise<QuestionForm[]> {
     try {
       const data = await this.req("/api/form");
       return extractList(data)
-        .map((f: any) => ({
-          id: String(f?.id ?? f?.formID ?? ""),
-          sessionID: String(f?.sessionID ?? f?.session ?? ""),
-          title: String(f?.title ?? "Вопросы"),
-          fields: Array.isArray(f?.fields)
-            ? f.fields
-                .map((fl: any) => ({
-                  key: String(fl?.key ?? ""),
-                  title: String(fl?.title ?? ""),
-                  description: String(fl?.description ?? ""),
-                  type: String(fl?.type ?? "string"),
-                  custom: !!fl?.custom,
-                  options: Array.isArray(fl?.options)
-                    ? fl.options.map((o: any) => ({
-                        value: String(o?.value ?? o?.label ?? ""),
-                        label: String(o?.label ?? o?.value ?? ""),
-                        description: typeof o?.description === "string" ? o.description : undefined,
-                      }))
-                    : [],
-                }))
-                .filter((fl: any) => fl.key)
-            : [],
-        }))
-        .filter((f: QuestionForm) => f.id && f.fields.length > 0);
+        .map((f: any) => normalizeQuestionForm(f))
+        .filter((f: QuestionForm | null): f is QuestionForm => !!f);
     } catch {
       return [];
     }
   }
 
-  /** ответить на форму-вопрос: answer — {q0: ["label"], q1: ["текст", ...]} */
-  async replyForm(sessionID: string, formID: string, answer: Record<string, string[]>): Promise<void> {
+  /**
+   * Ответ на форму-вопрос. Значение поля зависит от типа (проверено на 2.2.4):
+   *   string → строка;  multiselect → string[];  boolean → true/false;
+   *   number → число;  integer → целое.
+   * Массив во все поля (как было) → 400 FormInvalidAnswerError на первом же
+   * string-вопросе — именно эта ошибка и вылезала с телефона.
+   */
+  async replyForm(sessionID: string, formID: string, answer: Record<string, FormValue>): Promise<void> {
     await this.req(`/api/session/${sessionID}/form/${formID}/reply`, {
       method: "POST",
       json: { answer },

@@ -28,7 +28,7 @@ import { File, Paths, Directory } from "expo-file-system";
 import { voiceNative } from "../voice";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import Clipboard from "@react-native-clipboard/clipboard";
-import { OpenCodeApi, RenderMessage, RenderPart, Decision, ServerKind, PromptFile, basicAuthHeader, QuestionForm } from "../api";
+import { OpenCodeApi, RenderMessage, RenderPart, Decision, ServerKind, PromptFile, basicAuthHeader, QuestionForm, QuestionField, FormValue, formErrorText } from "../api";
 import { subscribeSession, BusEvent, PermissionRequest } from "../events";
 import { AsyncStorage } from "../store";
 import ReorderList from "../components/ReorderList";
@@ -147,8 +147,9 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
   const [perms, setPerms] = useState<PermCard[]>([]);
   /** формы-вопросы (инструмент question) — отвечаются вариантами, не «разрешить/отклонить» */
   const [forms, setForms] = useState<QuestionForm[]>([]);
-  /** выбранные ответы на форму: formID -> {qKey: [value...]} */
-  const [formAnswers, setFormAnswers] = useState<Record<string, Record<string, string[]>>>({});
+  /** выбранные ответы на форму: formID -> {qKey: значение по типу поля}. string-поле
+   *  хранит массив выбранного (ради радио-логики), boolean/number — как есть. */
+  const [formAnswers, setFormAnswers] = useState<Record<string, Record<string, FormValue>>>({});
   /** форма, у которой открыт ввод своего ответа */
   const [formCustomFor, setFormCustomFor] = useState<string | null>(null);
   /** свои текстовые ответы на поля: key = `${formID}:${fieldKey}` */
@@ -228,6 +229,7 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
    *  на Android капризничает, file:// — самый надёжный путь */
   const [previewFile, setPreviewFile] = useState<string | null>(null);
   const [previewErr, setPreviewErr] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [previewSize, setPreviewSize] = useState<{ w: number; h: number } | null>(null);
   // — «вниз»-кнопка: показывается, когда пролистали вверх от последних сообщений —
   const listRef = useRef<any>(null);
@@ -615,7 +617,7 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
       });
       // выбранные ответы — только для живых форм
       setFormAnswers((prev) => {
-        const next: Record<string, Record<string, string[]>> = {};
+        const next: Record<string, Record<string, FormValue>> = {};
         for (const [id, ans] of Object.entries(prev)) {
           if (mineForms.some((f) => f.id === id)) next[id] = ans;
         }
@@ -992,23 +994,32 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
   };
 
   // — форма-вопрос: выбрать вариант / свой ответ, ответить или пропустить —
-  const setFormAnswer = (formID: string, key: string, value: string) => {
+  const setFormAnswer = (formID: string, key: string, value: string[]) => {
     setFormAnswers((prev) => {
       const cur = { ...(prev[formID] ?? {}) };
-      cur[key] = [value];
+      cur[key] = value;
       return { ...prev, [formID]: cur };
     });
     clearFormCustom(formID, key);
   };
 
-  const toggleFormAnswer = (formID: string, key: string, value: string) => {
+  /** клик по варианту: radio (string) или галочка (multiselect) */
+  const pickFormOption = (formID: string, key: string, value: string, multiple: boolean) => {
+    const cur = formAnswers[formID]?.[key];
+    const list = Array.isArray(cur) ? cur : [];
+    if (!multiple) {
+      setFormAnswer(formID, key, [value]); // выбран вариант — свой текст больше не нужен
+      return;
+    }
+    // у multiselect свой текст ДОПОЛНЯЕТ выбор — его не стираем
     setFormAnswers((prev) => {
-      const cur = { ...(prev[formID] ?? {}) };
-      const list = cur[key] ?? [];
-      cur[key] = list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
-      return { ...prev, [formID]: cur };
+      const next = list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
+      return { ...prev, [formID]: { ...(prev[formID] ?? {}), [key]: next } };
     });
-    clearFormCustom(formID, key);
+  };
+
+  const setFormBool = (formID: string, key: string, value: boolean) => {
+    setFormAnswers((prev) => ({ ...prev, [formID]: { ...(prev[formID] ?? {}), [key]: value } }));
   };
 
   /** свой текст выбран — вариант отменяем (ответ: либо вариант, либо текст) */
@@ -1023,33 +1034,167 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
     setFormCustomFor((c) => (c === k ? null : c));
   };
 
-  const answerForm = async (form: QuestionForm) => {
+  /** сравнение значения поля с ожидаемым (для условий when) */
+  const formValEq = (actual: FormValue | undefined, expected: FormValue): boolean => {
+    const list = Array.isArray(actual) ? actual.map(String) : actual === undefined ? [] : [String(actual)];
+    if (Array.isArray(expected)) return expected.every((e) => list.includes(String(e)));
+    return list.includes(String(expected));
+  };
+
+  /** показывать ли поле: не hidden и все условия when выполнены */
+  const formFieldVisible = (form: QuestionForm, fl: QuestionField): boolean => {
+    if (fl.hidden) return false;
+    if (!fl.when || fl.when.length === 0) return true;
     const ans = formAnswers[form.id] ?? {};
-    // только отвеченные поля (пустое — не отправляем: агент получит Unanswered).
-    // свой текст перекрывает выбранный вариант (как в TUI: либо вариант, либо ответ)
-    const body: Record<string, string[]> = {};
-    for (const f of form.fields) {
-      const custom = (formCustomText[`${form.id}:${f.key}`] ?? "").trim();
-      const opts = ans[f.key] ?? [];
-      const v = custom ? [custom] : opts;
-      if (v.length > 0) body[f.key] = v;
+    return fl.when.every((w) => {
+      const hit = formValEq(ans[w.key], w.value);
+      return w.op === "neq" ? !hit : hit;
+    });
+  };
+
+  const parseFormNumber = (v: FormValue | undefined): number | undefined => {
+    if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+    if (typeof v === "string" && v.trim()) {
+      const n = Number(v.replace(",", "."));
+      return Number.isFinite(n) ? n : undefined;
     }
+    return undefined;
+  };
+
+  /**
+   * Собирает ответ по ТИПУ поля (сервер 2.2.4: string → строка, multiselect →
+   * массив, boolean → true/false, number/integer → число). Возвращает:
+   *   answer  — готовый объект ответа;
+   *   missing — незаполненные обязательные поля;
+   *   invalid — заполненные, но нарушающие правила поля (min/max/format/…).
+   * Кнопка «Ответить» активна только когда нет ни missing, ни invalid.
+   */
+  const buildFormAnswer = (form: QuestionForm) => {
+    const answer: Record<string, FormValue> = {};
+    const missing: QuestionField[] = [];
+    const invalid: string[] = [];
+    const label = (fl: QuestionField) => `«${fl.title || fl.key}»`;
+
+    for (const fl of form.fields) {
+      if (!formFieldVisible(form, fl)) continue;
+      if (fl.type === "external") continue; // внешняя ссылка — не ответ
+      const customKey = `${form.id}:${fl.key}`;
+      const typed = (formCustomText[customKey] ?? "").trim();
+      const sel = formAnswers[form.id]?.[fl.key];
+
+      if (fl.type === "multiselect") {
+        const opts = Array.isArray(sel) ? sel.map(String).filter(Boolean) : [];
+        // значение по умолчанию с сервера — если пользователь ещё ничего не выбрал
+        const base = opts.length === 0 && Array.isArray(fl.default) ? fl.default.map(String) : opts;
+        // «свой вариант» сервер принимает ТОЛЬКО при custom: true
+        const list = typed && fl.custom ? [...base, typed] : base;
+        if (list.length === 0) {
+          if (fl.required) missing.push(fl);
+          continue;
+        }
+        if (fl.minItems !== undefined && list.length < fl.minItems) {
+          invalid.push(`Выбери минимум ${fl.minItems} вариант(а) в ${label(fl)}`);
+          continue;
+        }
+        if (fl.maxItems !== undefined && list.length > fl.maxItems) {
+          invalid.push(`Выбери не больше ${fl.maxItems} вариантов в ${label(fl)}`);
+          continue;
+        }
+        answer[fl.key] = list;
+        continue;
+      }
+
+      if (fl.type === "boolean") {
+        if (typeof sel === "boolean") answer[fl.key] = sel;
+        else if (fl.required) missing.push(fl);
+        continue;
+      }
+
+      if (fl.type === "number" || fl.type === "integer") {
+        const raw = typed || (typeof sel === "string" ? sel : undefined) || (typeof sel === "number" ? String(sel) : undefined);
+        const n = parseFormNumber(raw ?? fl.default);
+        if (n === undefined) {
+          if (fl.required || raw) missing.push(fl);
+          continue;
+        }
+        const v = fl.type === "integer" ? Math.trunc(n) : n;
+        if (fl.minimum !== undefined && v < fl.minimum) {
+          invalid.push(`Значение ${label(fl)} должно быть не меньше ${fl.minimum}`);
+          continue;
+        }
+        if (fl.maximum !== undefined && v > fl.maximum) {
+          invalid.push(`Значение ${label(fl)} должно быть не больше ${fl.maximum}`);
+          continue;
+        }
+        answer[fl.key] = v;
+        continue;
+      }
+
+      // string (и неизвестные типы): свой текст важнее выбранного варианта
+      const fromOpts = Array.isArray(sel) ? String(sel[0] ?? "") : typeof sel === "string" ? sel : "";
+      const text = typed || fromOpts || (typeof fl.default === "string" ? fl.default : "");
+      if (!text) {
+        if (fl.required) missing.push(fl);
+        continue;
+      }
+      if (fl.options.length > 0 && typed && !fl.custom) {
+        // свободный текст вместо варианта сервер не примет
+        invalid.push(`В ${label(fl)} выбери вариант из списка`);
+        continue;
+      }
+      if (fl.minLength !== undefined && text.length < fl.minLength) {
+        invalid.push(`Слишком короткий ответ в ${label(fl)} (минимум ${fl.minLength} симв.)`);
+        continue;
+      }
+      if (fl.maxLength !== undefined && text.length > fl.maxLength) {
+        invalid.push(`Слишком длинный ответ в ${label(fl)} (максимум ${fl.maxLength} симв.)`);
+        continue;
+      }
+      if (fl.format === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
+        invalid.push(`В ${label(fl)} нужен e-mail`);
+        continue;
+      }
+      if (fl.format === "uri" && !/^(https?|ftp|file):\/\/\S+$/i.test(text)) {
+        invalid.push(`В ${label(fl)} нужна ссылка (http://…)`);
+        continue;
+      }
+      answer[fl.key] = text;
+    }
+    return { answer, missing, invalid };
+  };
+
+  const answerForm = async (form: QuestionForm) => {
+    const { answer, missing, invalid } = buildFormAnswer(form);
+    if (missing.length > 0) {
+      setError(`Заполни обязательный вопрос «${missing[0].title || missing[0].key}»`);
+      return;
+    }
+    if (invalid.length > 0) {
+      setError(invalid[0]);
+      return;
+    }
+    if (Object.keys(answer).length === 0) {
+      setError("Выбери хотя бы один ответ (или нажми «Пропустить»)");
+      return;
+    }
+    setError(null);
     setForms((prev) => prev.filter((x) => x.id !== form.id));
     setFormCustomFor((c) => (c === form.id ? null : c));
     try {
-      await api.replyForm(sessionID, form.id, body);
+      await api.replyForm(sessionID, form.id, answer);
       busyRef.current = true;
       setBusy(true);
       await pollState();
       loadMessages();
     } catch (e: any) {
-      setError(e?.message ?? String(e));
-      // не потеряли форму при ошибке сети
+      setError(formErrorText(e, form));
+      // не потеряли форму при ошибке (и восстанавливаем выбранное — оно в state)
       setForms((prev) => (prev.some((x) => x.id === form.id) ? prev : [...prev, form]));
     }
   };
 
   const skipForm = async (form: QuestionForm) => {
+    setError(null);
     setForms((prev) => prev.filter((x) => x.id !== form.id));
     setFormCustomFor((c) => (c === form.id ? null : c));
     try {
@@ -1059,7 +1204,7 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
       await pollState();
       loadMessages();
     } catch (e: any) {
-      setError(e?.message ?? String(e));
+      setError(formErrorText(e, form));
       setForms((prev) => (prev.some((x) => x.id === form.id) ? prev : [...prev, form]));
     }
   };
@@ -1277,43 +1422,90 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
     []
   );
 
-  // полный экран картинки: data: base64 → во временный файл (file:// в Modal
-  // надёжнее, чем data:URI длинной в ~150КБ), при закрытии — удаляем
+  // полный экран картинки: data:/blob → во временный файл (file:// в Modal
+  // надёжнее, чем data:URI длинной в ~300КБ), при закрытии — удаляем.
+  // ВАЖНО: Paths.cache — это объект Directory, а НЕ строка. Конкатенация
+  // `Paths.cache + "/preview-…"` давала "[object Object]/preview-…" →
+  // FileSystemFile.write отклонялся (Illegal character in path), превью пустое.
+  // Поэтому путь только через new File(Paths.cache, name).
   useEffect(() => {
     let alive = true;
     setPreviewFile(null);
     setPreviewErr(null);
     setPreviewSize(null);
-    if (filePreview && filePreview.startsWith("data:")) {
-      const comma = filePreview.indexOf(",");
-      const meta = filePreview.slice(5, comma);
-      const b64 = filePreview.slice(comma + 1);
-      const path = Paths.cache + "/preview-" + Date.now() + (meta.includes("png") ? ".png" : ".jpg");
-      new File(path)
-        .write(b64, { encoding: "base64" })
-        .then(() => {
-          if (alive) setPreviewFile(path);
-        })
-        .catch((e: any) => {
-          console.log("[img] preview write failed: " + (e?.message ?? e));
-        });
+    setPreviewLoading(false);
+    const src = filePreview;
+    if (!src) return;
+
+    // локальный файл телефона — показываем как есть
+    if (!src.startsWith("data:")) {
+      setPreviewFile(src);
+      return;
     }
+
+    setPreviewLoading(true);
+    const comma = src.indexOf(",");
+    const meta = comma > 0 ? src.slice(5, comma) : "";
+    const b64 = comma > 0 ? src.slice(comma + 1) : "";
+    const ext = meta.includes("png") ? ".png" : meta.includes("webp") ? ".webp" : meta.includes("gif") ? ".gif" : ".jpg";
+    let created: File | null = null;
+    (async () => {
+      try {
+        const f = new File(Paths.cache, "preview-" + Date.now() + ext);
+        await f.write(b64, { encoding: "base64" });
+        created = f;
+        if (!alive) {
+          try {
+            f.delete();
+          } catch {
+            /* не критично */
+          }
+          return;
+        }
+        setPreviewFile(f.uri);
+      } catch (e: any) {
+        console.log("[img] preview write failed: " + (e?.message ?? e));
+        if (alive) setPreviewErr(String(e?.message ?? e));
+      } finally {
+        if (alive) setPreviewLoading(false);
+      }
+    })();
     return () => {
       alive = false;
+      const f = created;
+      if (f) {
+        try {
+          if (f.exists) f.delete();
+        } catch {
+          /* кэш сам почистится */
+        }
+      }
     };
   }, [filePreview]);
 
   const closePreview = () => {
+    // временный файл превью удаляет cleanup эффекта выше (по filePreview);
+    // скачанный файл из «Файлов» не трогаем — он нужен пользователю.
     setFilePreview(null);
-    if (previewFile) {
-      try {
-        const f = new File(previewFile);
-        if (f.exists) f.delete();
-      } catch {
-        /* не критично */
-      }
-    }
   };
+
+  // размеры картинки — надёжнее, чем onLoad (в Modal source.width бывает 0)
+  useEffect(() => {
+    if (!previewFile) return;
+    let alive = true;
+    Image.getSize(
+      previewFile,
+      (w, h) => {
+        if (alive && w > 0 && h > 0) setPreviewSize({ w, h });
+      },
+      () => {
+        /* размеры не нужны: покажем с width 92% */
+      }
+    );
+    return () => {
+      alive = false;
+    };
+  }, [previewFile]);
 
   /** вписать картинку в экран (не больше 75% высоты, без растяжения) */
   const previewFit = useMemo(() => {
@@ -1575,17 +1767,23 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
                   const flushImgs = () => {
                     if (imgRun.length === 0) return;
                     const key = "img" + nodes.length;
+                    // тап — полный экран; долгое нажатие — как у пузыря (копировать),
+                    // иначе вложенный Pressable «съедает» жест внешнего
+                    const openImg = (u: string) => setFilePreview(u);
                     if (imgRun.length === 1) {
+                      // ВАЖНО: imgRun ниже обнуляется — замыкание на массив
+                      // давало undefined и тап по одиночной картинке не работал
+                      const one = imgRun[0];
                       nodes.push(
-                        <Pressable key={key} onPress={() => setFilePreview(imgRun[0])}>
-                          <Image source={{ uri: imgRun[0] }} style={s.imgSingle} resizeMode="cover" />
+                        <Pressable key={key} onPress={() => openImg(one)} onLongPress={() => copyBubble(item)}>
+                          <Image source={{ uri: one }} style={s.imgSingle} resizeMode="cover" />
                         </Pressable>
                       );
                     } else {
                       nodes.push(
                         <View key={key} style={s.imgGrid}>
                           {imgRun.map((u, i) => (
-                            <Pressable key={i} onPress={() => setFilePreview(u)}>
+                            <Pressable key={i} onPress={() => openImg(u)} onLongPress={() => copyBubble(item)}>
                               <Image source={{ uri: u }} style={s.imgCell} resizeMode="cover" />
                             </Pressable>
                           ))}
@@ -1689,89 +1887,209 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
       )}
 
       {/* вопросы агента (инструмент question): варианты + свой ответ.
-          Отвечаем form.reply — НЕ «разрешить/отклонить»: это форма, не разрешение */}
+          Отвечаем form.reply — НЕ «разрешить/отклонить»: это форма, не разрешение.
+          Типы полей (2.2.4): string → строка, multiselect → массив, boolean →
+          Да/Нет, number/integer → число, external → ссылка. Ответ собирает
+          buildFormAnswer — он же говорит, чего не хватает. */}
       {forms.length > 0 && (
         <View style={s.permWrap}>
           {forms.map((f) => {
             const ans = formAnswers[f.id] ?? {};
-            const hasAny = f.fields.some((fl) => {
-              const opts = ans[fl.key] ?? [];
-              const custom = (formCustomText[`${f.id}:${fl.key}`] ?? "").trim();
-              return opts.length > 0 || custom.length > 0;
-            });
+            const built = buildFormAnswer(f);
+            const ready = built.missing.length === 0 && built.invalid.length === 0 && Object.keys(built.answer).length > 0;
+            const visible = f.fields.filter((fl) => formFieldVisible(f, fl));
             return (
               <View key={f.id} style={[s.permCard, { borderColor: colors.accent }]}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: spacing.s }}>
                   <Ionicons name="help-circle-outline" size={16} color={colors.accent} />
                   <Text style={{ color: colors.accent, fontWeight: "700" }}>Агент задаёт вопрос</Text>
                 </View>
-                {f.fields.map((fl) => {
+                {f.title && f.title !== "Вопросы" ? (
+                  <Text style={{ color: colors.textDim, fontSize: fontSize.s, marginBottom: spacing.s }}>{f.title}</Text>
+                ) : null}
+                {visible.map((fl) => {
                   const multiple = fl.type === "multiselect";
-                  const sel = ans[fl.key] ?? [];
+                  const sel = ans[fl.key];
+                  const selList = Array.isArray(sel) ? sel : [];
+                  const boolSel = typeof sel === "boolean" ? sel : undefined;
                   const customKey = `${f.id}:${fl.key}`;
                   const custom = (formCustomText[customKey] ?? "").trim();
+                  const numeric = fl.type === "number" || fl.type === "integer";
+                  const title = (
+                    <Text style={{ color: colors.text, fontWeight: "700", fontSize: fontSize.s }}>
+                      {fl.title || fl.description}
+                      {fl.required ? <Text style={{ color: colors.danger }}> *</Text> : null}
+                    </Text>
+                  );
+                  const desc =
+                    fl.description && fl.title ? (
+                      <Text style={{ color: colors.textDim, fontSize: fontSize.s, marginTop: 2 }}>{fl.description}</Text>
+                    ) : null;
+
+                  // внешняя ссылка (answer не заполняется — просто открыть)
+                  if (fl.type === "external") {
+                    return (
+                      <View key={fl.key} style={{ marginBottom: spacing.m }}>
+                        {title}
+                        {desc}
+                        <Pressable
+                          style={[s.formOpt, { marginTop: spacing.s }, fl.url ? null : { opacity: 0.5 }]}
+                          disabled={!fl.url}
+                          onPress={() => {
+                            if (!fl.url) return;
+                            Linking.openURL(fl.url).catch(() => setError("Не удалось открыть ссылку вопроса"));
+                          }}
+                        >
+                          <Ionicons name="open-outline" size={17} color={colors.accent} />
+                          <Text numberOfLines={1} style={{ flex: 1, color: colors.accent, fontSize: fontSize.s, fontWeight: "600" }}>
+                            Открыть ссылку
+                          </Text>
+                        </Pressable>
+                      </View>
+                    );
+                  }
+
+                  // Да/Нет
+                  if (fl.type === "boolean") {
+                    return (
+                      <View key={fl.key} style={{ marginBottom: spacing.m }}>
+                        {title}
+                        {desc}
+                        <View style={{ flexDirection: "row", gap: spacing.s, marginTop: spacing.s }}>
+                          {[
+                            { v: true, label: "Да", icon: "checkmark" as const },
+                            { v: false, label: "Нет", icon: "close" as const },
+                          ].map((o) => {
+                            const on = boolSel === o.v;
+                            return (
+                              <Pressable
+                                key={o.label}
+                                style={[s.formOpt, { flex: 1 }, on && { backgroundColor: colors.accent, borderColor: colors.accent }]}
+                                onPress={() => setFormBool(f.id, fl.key, o.v)}
+                              >
+                                <Ionicons name={o.icon} size={17} color={on ? "#fff" : colors.textDim} />
+                                <Text style={{ color: on ? "#fff" : colors.text, fontSize: fontSize.s, fontWeight: "600" }}>
+                                  {o.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    );
+                  }
+
+                  // число / целое
+                  if (numeric) {
+                    const shown =
+                      formCustomText[customKey] ??
+                      (typeof sel === "string" ? sel : typeof sel === "number" ? String(sel) : "");
+                    return (
+                      <View key={fl.key} style={{ marginBottom: spacing.m }}>
+                        {title}
+                        {desc}
+                        <TextInput
+                          style={[s.formInput, { marginTop: spacing.s }]}
+                          placeholder={fl.placeholder ?? (fl.type === "integer" ? "Целое число…" : "Число…")}
+                          placeholderTextColor={colors.textDim}
+                          value={shown}
+                          keyboardType={fl.type === "integer" ? "number-pad" : "decimal-pad"}
+                          onChangeText={(t) => setFormCustomText((prev) => ({ ...prev, [customKey]: t }))}
+                        />
+                        {fl.minimum !== undefined || fl.maximum !== undefined ? (
+                          <Text style={{ color: colors.textDim, fontSize: fontSize.s, marginTop: 2 }}>
+                            {fl.minimum !== undefined ? `от ${fl.minimum}` : ""}
+                            {fl.minimum !== undefined && fl.maximum !== undefined ? " " : ""}
+                            {fl.maximum !== undefined ? `до ${fl.maximum}` : ""}
+                          </Text>
+                        ) : null}
+                      </View>
+                    );
+                  }
+
+                  // string / multiselect с вариантами; string без вариантов — сразу ввод
+                  const hasOptions = fl.options.length > 0;
                   return (
                     <View key={fl.key} style={{ marginBottom: spacing.m }}>
-                      <Text style={{ color: colors.text, fontWeight: "700", fontSize: fontSize.s }}>
-                        {fl.title || fl.description}
-                      </Text>
-                      {fl.description && fl.title ? (
-                        <Text style={{ color: colors.textDim, fontSize: fontSize.s, marginTop: 2 }}>{fl.description}</Text>
-                      ) : null}
-                      <View style={{ marginTop: spacing.s, gap: spacing.xs }}>
-                        {fl.options.map((o) => {
-                          const on = sel.includes(o.value) && custom.length === 0;
-                          return (
-                            <Pressable
-                              key={o.value}
-                              style={[s.formOpt, on && { backgroundColor: colors.accent, borderColor: colors.accent }]}
-                              onPress={() => (multiple ? toggleFormAnswer(f.id, fl.key, o.value) : setFormAnswer(f.id, fl.key, o.value))}
-                            >
-                              {multiple ? (
-                                <Ionicons name={on ? "checkbox" : "square-outline"} size={17} color={on ? "#fff" : colors.textDim} />
-                              ) : (
-                                <Ionicons name={on ? "radio-button-on" : "radio-button-off"} size={17} color={on ? "#fff" : colors.textDim} />
-                              )}
-                              <Text
-                                numberOfLines={1}
-                                style={{ flex: 1, color: on ? "#fff" : colors.text, fontSize: fontSize.s, fontWeight: "600" }}
+                      {title}
+                      {desc}
+                      {!hasOptions ? (
+                        <TextInput
+                          style={[s.formInput, { marginTop: spacing.s }]}
+                          placeholder={fl.placeholder ?? "Твой ответ…"}
+                          placeholderTextColor={colors.textDim}
+                          value={formCustomText[customKey] ?? ""}
+                          onChangeText={(t) => setFormCustomText((prev) => ({ ...prev, [customKey]: t }))}
+                        />
+                      ) : (
+                        <View style={{ marginTop: spacing.s, gap: spacing.xs }}>
+                          {fl.options.map((o) => {
+                            // у multiselect свой вариант ДОБАВЛЯЕТСЯ к выбранным,
+                            // у string — заменяет выбор (одно значение)
+                            const on = (multiple ? selList : [String(sel ?? "")]).includes(o.value) && (multiple || custom.length === 0);
+                            return (
+                              <Pressable
+                                key={o.value}
+                                style={[s.formOpt, on && { backgroundColor: colors.accent, borderColor: colors.accent }]}
+                                onPress={() => pickFormOption(f.id, fl.key, o.value, multiple)}
                               >
-                                {o.label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                        {fl.custom && (
-                          formCustomFor === customKey ? (
-                            <TextInput
-                              style={s.formInput}
-                              placeholder="Свой ответ…"
-                              placeholderTextColor={colors.textDim}
-                              value={formCustomText[customKey] ?? ""}
-                              onChangeText={(t) => setFormCustomText((prev) => ({ ...prev, [customKey]: t }))}
-                              autoFocus
-                              onSubmitEditing={() => setFormCustomFor(null)}
-                            />
-                          ) : (
-                            <Pressable style={[s.formOpt, { backgroundColor: colors.surface2 }]} onPress={() => setFormCustomFor(customKey)}>
-                              <Ionicons name="create-outline" size={17} color={custom.length > 0 ? colors.accent : colors.textDim} />
-                              <Text numberOfLines={1} style={{ flex: 1, color: custom.length > 0 ? colors.text : colors.textDim, fontSize: fontSize.s }}>
-                                {custom.length > 0 ? custom : "Свой ответ…"}
-                              </Text>
-                            </Pressable>
-                          )
-                        )}
-                      </View>
+                                {multiple ? (
+                                  <Ionicons name={on ? "checkbox" : "square-outline"} size={17} color={on ? "#fff" : colors.textDim} />
+                                ) : (
+                                  <Ionicons name={on ? "radio-button-on" : "radio-button-off"} size={17} color={on ? "#fff" : colors.textDim} />
+                                )}
+                                <Text
+                                  numberOfLines={1}
+                                  style={{ flex: 1, color: on ? "#fff" : colors.text, fontSize: fontSize.s, fontWeight: "600" }}
+                                >
+                                  {o.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                          {/* свободный текст сервер принимает только при custom: true */}
+                          {fl.custom && (
+                            formCustomFor === customKey ? (
+                              <TextInput
+                                style={s.formInput}
+                                placeholder={multiple ? "Добавить свой вариант…" : "Свой ответ…"}
+                                placeholderTextColor={colors.textDim}
+                                value={formCustomText[customKey] ?? ""}
+                                onChangeText={(t) => setFormCustomText((prev) => ({ ...prev, [customKey]: t }))}
+                                autoFocus
+                                onSubmitEditing={() => setFormCustomFor(null)}
+                              />
+                            ) : (
+                              <Pressable style={[s.formOpt, { backgroundColor: colors.surface2 }]} onPress={() => setFormCustomFor(customKey)}>
+                                <Ionicons name="create-outline" size={17} color={custom.length > 0 ? colors.accent : colors.textDim} />
+                                <Text numberOfLines={1} style={{ flex: 1, color: custom.length > 0 ? colors.text : colors.textDim, fontSize: fontSize.s }}>
+                                  {custom.length > 0 ? custom : multiple ? "Добавить свой вариант…" : "Свой ответ…"}
+                                </Text>
+                              </Pressable>
+                            )
+                          )}
+                        </View>
+                      )}
                     </View>
                   );
                 })}
+                {built.missing.length > 0 ? (
+                  <Text style={{ color: colors.textDim, fontSize: fontSize.s, marginBottom: spacing.s }}>
+                    Осталось: {built.missing.map((m) => m.title || m.key).join(", ")}
+                  </Text>
+                ) : null}
+                {built.invalid.length > 0 ? (
+                  <Text style={{ color: colors.warn, fontSize: fontSize.s, marginBottom: spacing.s }}>
+                    {built.invalid[0]}
+                  </Text>
+                ) : null}
                 <View style={s.permRow}>
                   <Pressable
-                    style={[s.permBtn, { backgroundColor: hasAny ? colors.accent : colors.surface2, opacity: hasAny ? 1 : 0.7 }]}
-                    disabled={!hasAny}
+                    style={[s.permBtn, { backgroundColor: ready ? colors.accent : colors.surface2, opacity: ready ? 1 : 0.7 }]}
+                    disabled={!ready}
                     onPress={() => answerForm(f)}
                   >
-                    <Text style={[s.permBtnText, !hasAny && { color: colors.textDim }]}>Ответить</Text>
+                    <Text style={[s.permBtnText, !ready && { color: colors.textDim }]}>Ответить</Text>
                   </Pressable>
                   <Pressable style={[s.permBtn, { backgroundColor: colors.surface2 }]} onPress={() => skipForm(f)}>
                     <Text style={[s.permBtnText, { color: colors.textDim }]}>Пропустить</Text>
@@ -2255,32 +2573,32 @@ export default function ChatScreen({ api, serverKind = "opencode", sessionID, di
             style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.l }}
             onPress={closePreview}
           >
-            {filePreview && !previewErr ? (
+            {previewLoading ? <ActivityIndicator size="large" color={colors.accent} /> : null}
+            {!previewLoading && previewFile && !previewErr ? (
               <Image
-                source={{ uri: previewFile ?? filePreview }}
+                source={{ uri: previewFile }}
                 style={
                   previewFit
                     ? { width: previewFit.w, height: previewFit.h }
                     : { width: "92%", maxHeight: Math.round(Dimensions.get("window").height * 0.7) }
                 }
                 resizeMode="contain"
-                onLoad={(e) => {
-                  const sw = e.nativeEvent.source?.width;
-                  const sh = e.nativeEvent.source?.height;
-                  if (sw && sh) setPreviewSize({ w: sw, h: sh });
-                }}
                 onError={(e) => {
                   console.log("[img] preview load failed: " + (e.nativeEvent?.error ?? "?"));
                   setPreviewErr(String(e.nativeEvent?.error ?? "не удалось загрузить"));
                 }}
               />
             ) : null}
-            {filePreview && previewErr ? (
-              <Text style={{ color: colors.danger, textAlign: "center" }}>
-                Картинка не загрузилась
-                {"\n"}
-                {previewErr}
-              </Text>
+            {!previewLoading && previewErr ? (
+              <View style={{ alignItems: "center", gap: spacing.s }}>
+                <Ionicons name="image-outline" size={42} color={colors.textDim} />
+                <Text style={{ color: colors.danger, textAlign: "center", fontWeight: "600" }}>
+                  Картинка не открылась
+                </Text>
+                <Text style={{ color: colors.textDim, textAlign: "center", fontSize: fontSize.s }}>
+                  {previewErr}
+                </Text>
+              </View>
             ) : null}
             <Text style={{ color: colors.textDim, marginTop: spacing.m }}>тап по экрану — закрыть</Text>
           </Pressable>
