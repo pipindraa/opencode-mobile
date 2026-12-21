@@ -1125,8 +1125,8 @@ Set), порядок массива = порядок секции; AsyncStorage 
 - [x] tsc 0 ошибок
 - [x] Сборка 10712, `1.7.12`, APK 72 097 869 байт, sha256 `57ede8c7fdc122d4f0cd7b7704e4e98f922fa087905565a3c7d77334a5dc420d`
 - [x] Эмулятор: вкладки/черновик/даты/расходы — **VERDICT: PASS**
-- [ ] Коммит в origin/master (без build.gradle)
-- [ ] Релиз v1.7.12 на GitHub (Latest) + APK `app-release-1.7.12.apk`
+- [x] Коммит в origin/master (без build.gradle) — `ef1de4f`
+- [x] Релиз v1.7.12 на GitHub (Latest) + APK `app-release-1.7.12.apk`
 - [ ] Владелец: «Проверить обновления» → 1.7.12
 
 ## Бэклог (по решениям владельца)
