@@ -4,6 +4,13 @@ import type { ServerKind } from "./api";
 
 const PREFIX = "oc_remote.";
 
+/** Пользовательская вкладка (папка) чатов: имя + id сессий, живёт на телефоне */
+export interface ChatTab {
+  id: string;
+  name: string;
+  ids: string[];
+}
+
 type SettingKey = "url" | "password" | "updateRepo";
 
 export const AsyncStorage = {
@@ -67,6 +74,46 @@ export const AsyncStorage = {
       else await AsyncStorageInternal.removeItem(key);
     } catch {
       /* черновик не критичен */
+    }
+  },
+  /** все черновики сервера: { sessionID: текст } — для превью «Черновик: …» в списке чатов */
+  async getDrafts(server: ServerKind): Promise<Record<string, string>> {
+    try {
+      const prefix = PREFIX + "draft." + server + ".";
+      const keys = (await AsyncStorageInternal.getAllKeys()).filter((k) => k.startsWith(prefix));
+      if (keys.length === 0) return {};
+      const pairs = await AsyncStorageInternal.multiGet(keys);
+      const out: Record<string, string> = {};
+      for (const [k, v] of pairs) {
+        if (v && v.trim()) out[k.slice(prefix.length)] = v;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  },
+  /** пользовательские вкладки чатов (имя + состав); порядок = порядок вкладок */
+  async getChatTabs(server: ServerKind): Promise<ChatTab[]> {
+    try {
+      const raw = await AsyncStorageInternal.getItem(PREFIX + "chatTabs." + server);
+      const arr = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .filter((x: any) => x && typeof x.id === "string" && typeof x.name === "string")
+        .map((x: any) => ({
+          id: x.id,
+          name: x.name,
+          ids: Array.isArray(x.ids) ? x.ids.filter((k: any) => typeof k === "string") : [],
+        }));
+    } catch {
+      return [];
+    }
+  },
+  async saveChatTabs(server: ServerKind, tabs: ChatTab[]): Promise<void> {
+    try {
+      await AsyncStorageInternal.setItem(PREFIX + "chatTabs." + server, JSON.stringify(tabs));
+    } catch {
+      /* вкладки не критичны */
     }
   },
   /** быстрые фразы: чипы над полем ввода */

@@ -1841,7 +1841,8 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
                 })()}
                 {item.time ? (
                   <Text style={[s.bubbleTime, isUser && { color: "rgba(255,255,255,0.65)" }]}>
-                    {new Date(item.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    {new Date(item.time).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })},{" "}
+                    {new Date(item.time).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
                   </Text>
                 ) : null}
               </Pressable>

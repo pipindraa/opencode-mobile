@@ -12,10 +12,11 @@ import { colors, spacing, fontSize } from "../theme";
 import { Ionicons } from "@expo/vector-icons";
 
 /**
- * Экран «Расходы»: сколько output-токенов сожрал агент.
+ * Экран «Расходы»: сколько ВХОДНЫХ токенов сожрал агент (input + кэш-чтение).
+ * Именно они уходят провайдеру и упираются в лимиты (5M / 1M и т.п.);
+ * output/размышление — мелким справочно.
  * Сегменты День / Неделя:
- *  - день: навигация дат (‹ ›), output крупно, вход/размышление мелким,
- *    разбор по чатам (кто сколько сожрал);
+ *  - день: навигация дат (‹ ›), вход крупно, разбор по чатам;
  *  - неделя: 7 строк по дням, тап по дню → сегмент «День» на эту дату.
  *
  * Источник: v2-эндпоинт /api/experimental/session/stats (по дню — отдельные
@@ -42,7 +43,7 @@ interface ChatRow {
   id: string;
   title: string;
   directory: string;
-  output: number;
+  input: number;
 }
 
 const DAY_MS = 86400000;
@@ -94,7 +95,7 @@ export default function StatsScreen({ api, onBack }: Props) {
   const dayStart = dayStartOf(dayTs);
   const dayEnd = dayStart + DAY_MS;
 
-  /** output-токены по сообщениям сессии за [from, to) — разбор по чатам */
+  /** входные токены (input + cache.read) по сообщениям за [from, to) — разбор по чатам */
   const chatBreakdown = useCallback(
     async (from: number, to: number, limit = 10): Promise<ChatRow[]> => {
       const lists = await Promise.all([
@@ -113,24 +114,26 @@ export default function StatsScreen({ api, onBack }: Props) {
       for (const s of cands.slice(0, limit)) {
         try {
           const msgs = await api.rawMessages(s.id, 500);
-          let out = 0;
+          let inp = 0;
           for (const m of msgs) {
             const info = m?.info ?? m;
             const t = Number(info?.time?.created ?? 0) || 0;
-            if (t >= from && t < to) out += Number(info?.tokens?.output ?? 0) || 0;
+            if (t >= from && t < to) {
+              inp += (Number(info?.tokens?.input ?? 0) || 0) + (Number(info?.tokens?.cache?.read ?? 0) || 0);
+            }
           }
-          rows.push({ id: s.id, title: s.title, directory: s.directory, output: out });
+          rows.push({ id: s.id, title: s.title, directory: s.directory, input: inp });
         } catch {
           /* одна сессия не загрузилась — остальным верим */
         }
       }
-      rows.sort((a, b) => b.output - a.output);
+      rows.sort((a, b) => b.input - a.input);
       return rows;
     },
     [api]
   );
 
-  /** агрегаты дня: v2 — stats-эндпоинт, форк — суммируем по сообщениям */
+  /** агрегаты дня: v2 stats-эндпоинт */
   const loadDay = useCallback(
     async (from: number, to: number) => {
       setLoading(true);
@@ -174,8 +177,8 @@ export default function StatsScreen({ api, onBack }: Props) {
           days.push({
             output: Number(st?.tokens?.output ?? 0) || 0,
             input: Number(st?.tokens?.input ?? 0) || 0,
-            reasoning: 0,
-            cacheRead: 0,
+            reasoning: Number(st?.tokens?.reasoning ?? 0) || 0,
+            cacheRead: Number(st?.tokens?.cache?.read ?? 0) || 0,
             cost: Number(st?.cost ?? 0) || 0,
             prompts: Number(st?.prompts ?? 0) || 0,
           });
@@ -201,7 +204,8 @@ export default function StatsScreen({ api, onBack }: Props) {
     setSeg("day");
   };
 
-  const maxWeek = week ? Math.max(1, ...week.map((d) => d.output)) : 1;
+  const inTotal = (d: DayTotals) => d.input + d.cacheRead;
+  const maxWeek = week ? Math.max(1, ...week.map((d) => inTotal(d))) : 1;
   /** старт недели для строк (пересчитывается каждый рендер — не дрейфует за полночь) */
   const startWeek = dayStartOf(Date.now()) - 6 * DAY_MS;
 
@@ -264,11 +268,13 @@ export default function StatsScreen({ api, onBack }: Props) {
         <View style={{ flex: 1 }}>
           {dayTotals && (
             <View style={s.totCard}>
-              <Text style={s.totLabel}>Output-токены за день</Text>
-              <Text style={s.totBig}>{fmtFull(dayTotals.output)}</Text>
+              <Text style={s.totLabel}>Входные токены за день</Text>
+              <Text style={s.totBig}>{fmtFull(inTotal(dayTotals))}</Text>
               <Text style={s.totSub}>
-                вход {fmtTok(dayTotals.input)} · размышление {fmtTok(dayTotals.reasoning)}
-                {dayTotals.cacheRead > 0 ? ` · кэш ${fmtTok(dayTotals.cacheRead)}` : ""}
+                вход {fmtTok(dayTotals.input)} · кэш {fmtTok(dayTotals.cacheRead)}
+              </Text>
+              <Text style={s.totSub}>
+                выход {fmtTok(dayTotals.output)} · размышление {fmtTok(dayTotals.reasoning)}
                 {dayTotals.prompts > 0 ? ` · ${dayTotals.prompts} запрос(ов)` : ""}
               </Text>
               {dayTotals.cost > 0 && (
@@ -286,7 +292,7 @@ export default function StatsScreen({ api, onBack }: Props) {
               <Text style={s.empty}>
                 {chatRows == null
                   ? "Считаю по сообщениям…"
-                  : "Этот день в чатах не было output-токенов (или история не подгружается)."}
+                  : "Этот день в чатах не было входных токенов (или история не подгружается)."}
               </Text>
             }
             renderItem={({ item }) => (
@@ -299,7 +305,7 @@ export default function StatsScreen({ api, onBack }: Props) {
                     {item.directory || "(нет пути)"}
                   </Text>
                 </View>
-                <Text style={s.chatTok}>{fmtTok(item.output)}</Text>
+                <Text style={s.chatTok}>{fmtTok(item.input)}</Text>
               </View>
             )}
           />
@@ -318,10 +324,10 @@ export default function StatsScreen({ api, onBack }: Props) {
                   {item.ts === todayStart ? " · сегодня" : ""}
                 </Text>
                 <View style={s.weekBarBg}>
-                  <View style={[s.weekBar, { width: `${Math.round((item.output / maxWeek) * 100)}%` }]} />
+                  <View style={[s.weekBar, { width: `${Math.round((inTotal(item) / maxWeek) * 100)}%` }]} />
                 </View>
               </View>
-              <Text style={[s.chatTok, item.ts === todayStart && { color: colors.accent }]}>{fmtTok(item.output)}</Text>
+              <Text style={[s.chatTok, item.ts === todayStart && { color: colors.accent }]}>{fmtTok(inTotal(item))}</Text>
             </Pressable>
           )}
         />

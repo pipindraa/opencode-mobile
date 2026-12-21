@@ -16,7 +16,7 @@ import {
   Animated,
 } from "react-native";
 import { OpenCodeApi } from "../api";
-import { AsyncStorage } from "../store";
+import { AsyncStorage, ChatTab } from "../store";
 import ReorderList from "../components/ReorderList";
 import { colors, spacing, fontSize } from "../theme";
 import { Ionicons } from "@expo/vector-icons";
@@ -67,6 +67,34 @@ function dayLabel(ts: number): string {
 function timeLabel(ts: number): string {
   if (!ts) return "";
   return new Date(ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** «когда последний раз писали/отвечали»: сегодня — время, вчера — «вчера ЧЧ:ММ», дальше дата + время */
+function whenLabel(ts: number): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const now = new Date();
+  const dayOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((dayOf(now) - dayOf(d)) / 86400000);
+  const hm = timeLabel(ts);
+  if (diff === 0) return hm;
+  if (diff === 1) return "вчера " + hm;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const date = d
+    .toLocaleDateString("ru-RU", sameYear ? { day: "numeric", month: "short" } : { day: "2-digit", month: "2-digit", year: "2-digit" })
+    .replace(/\.$/, "");
+  return `${date}, ${hm}`;
+}
+
+/** время последней активности в сессии (сообщения/ответы), иначе создания */
+function lastTs(it: { timeCreated: number; timeUpdated: number }): number {
+  return it.timeUpdated || it.timeCreated;
+}
+
+/** начало черновика одной строкой — для превью в списке */
+function draftPreview(text: string): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > 120 ? oneLine.slice(0, 120) + "…" : oneLine;
 }
 
 /**
@@ -172,6 +200,7 @@ function SessionRow({
   title,
   status,
   isFav,
+  draft,
   swipeAction,
   onOpen,
   onLongPress,
@@ -183,6 +212,8 @@ function SessionRow({
   title: string;
   status: React.ReactNode;
   isFav: boolean;
+  /** черновик сообщения — как в ТГ: «Черновик: начало текста» вместо папки */
+  draft?: string;
   swipeAction: SwipeAction | null;
   onOpen: () => void;
   onLongPress?: () => void;
@@ -227,8 +258,14 @@ function SessionRow({
           <Text style={[s.cardTitle, { flex: 1 }]} numberOfLines={1}>
             {title}
           </Text>
-          <Text style={s.timeTxt}>{timeLabel(it.timeCreated)}</Text>
+          <Text style={s.timeTxt} numberOfLines={1}>{whenLabel(lastTs(it))}</Text>
         </View>
+        {draft && draft.trim() ? (
+          <Text style={s.draftLine} numberOfLines={1}>
+            <Text style={s.draftLabel}>Черновик: </Text>
+            {draftPreview(draft)}
+          </Text>
+        ) : null}
         <Text style={s.cardDir} numberOfLines={1}>
           {it.directory || "(нет пути)"}
         </Text>
@@ -269,6 +306,19 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
   const [renaming, setRenaming] = useState<SessionItem | null>(null);
   const [renameText, setRenameText] = useState("");
   const [busyAction, setBusyAction] = useState(false);
+  // — пользовательские вкладки чатов (папки) + черновики для превью —
+  const [tabs, setTabs] = useState<ChatTab[]>([]);
+  const [activeTab, setActiveTab] = useState<string | null>(null); // null = «Все»
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // создание вкладки: имя + выбранные чаты (по умолчанию можно добавить чат из меню)
+  const [tabCreating, setTabCreating] = useState(false);
+  const [newTabName, setNewTabName] = useState("");
+  const [newTabIds, setNewTabIds] = useState<Set<string>>(new Set());
+  // редактирование вкладки (долгий тап по вкладке): переименовать/удалить
+  const [tabEditing, setTabEditing] = useState<ChatTab | null>(null);
+  const [tabEditName, setTabEditName] = useState("");
+  // «Во вкладку…» из меню чата: какие вкладки содержат этот чат
+  const [assignFor, setAssignFor] = useState<SessionItem | null>(null);
 
   const isUnread = (id: string) => (unread?.has(id) ?? false) || justDone.has(id);
 
@@ -284,12 +334,19 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
 
   const filtered = useMemo(() => {
     let list = sessions;
+    if (activeTab) {
+      const tab = tabs.find((t) => t.id === activeTab);
+      if (tab) {
+        const inTab = new Set(tab.ids);
+        list = list.filter((x) => inTab.has(x.id));
+      }
+    }
     if (filter === "active") list = list.filter((x) => x.active);
     else if (filter === "closed") list = list.filter((x) => !x.active);
     const needle = q.trim().toLowerCase();
     if (needle) list = list.filter((x) => (x.title + " " + x.directory).toLowerCase().includes(needle));
     return list;
-  }, [sessions, q, filter]);
+  }, [sessions, q, filter, activeTab, tabs]);
 
   // избранное в текущей выборке — секция сверху; ПОРЯДОК = порядок массива favs
   // (именно его меняет перетаскивание), показываем только то, что попало в выборку
@@ -307,6 +364,63 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
       setFavs([...new Set(ids)]);
     })();
   }, []);
+
+  // вкладки чатов — при старте; если активная вкладка исчезла — назад на «Все»
+  useEffect(() => {
+    (async () => {
+      const list = await AsyncStorage.getChatTabs("opencode").catch(() => [] as ChatTab[]);
+      setTabs(list);
+    })();
+  }, []);
+
+  const saveTabs = (next: ChatTab[]) => {
+    setTabs(next);
+    AsyncStorage.saveChatTabs("opencode", next).catch(() => {});
+  };
+
+  const createTab = () => {
+    const name = newTabName.trim();
+    if (!name) return;
+    const tab: ChatTab = { id: "t" + Date.now().toString(36), name, ids: [...newTabIds] };
+    const next = [...tabs, tab];
+    saveTabs(next);
+    setActiveTab(tab.id);
+    setTabCreating(false);
+    setNewTabName("");
+    setNewTabIds(new Set());
+  };
+
+  const toggleInTab = (tabId: string, sessionId: string) => {
+    const next = tabs.map((t) =>
+      t.id === tabId
+        ? { ...t, ids: t.ids.includes(sessionId) ? t.ids.filter((x) => x !== sessionId) : [...t.ids, sessionId] }
+        : t
+    );
+    saveTabs(next);
+  };
+
+  const renameTab = () => {
+    if (!tabEditing) return;
+    const name = tabEditName.trim();
+    if (!name) return;
+    saveTabs(tabs.map((t) => (t.id === tabEditing.id ? { ...t, name } : t)));
+    setTabEditing(null);
+  };
+
+  const deleteTab = (tab: ChatTab) => {
+    Alert.alert("Удалить вкладку?", `«${tab.name}» будет удалена. Чаты и их история останутся.`, [
+      { text: "Отмена", style: "cancel" },
+      {
+        text: "Удалить",
+        style: "destructive",
+        onPress: () => {
+          saveTabs(tabs.filter((t) => t.id !== tab.id));
+          if (activeTab === tab.id) setActiveTab(null);
+          setTabEditing(null);
+        },
+      },
+    ]);
+  };
 
   const toggleFav = async (id: string) => {
     const next = favs.includes(id) ? favs.filter((x) => x !== id) : [...favs, id];
@@ -340,11 +454,13 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
     setError(null);
     try {
       const archived = filter === "archived";
-      const [s, activeIDs, perms] = await Promise.all([
+      const [s, activeIDs, perms, dr] = await Promise.all([
         api.sessions(archived),
         api.sessionsActive().catch(() => [] as string[]),
         api.pendingPermissions().catch(() => [] as any[]),
+        AsyncStorage.getDrafts("opencode").catch(() => ({}) as Record<string, string>),
       ]);
+      setDrafts(dr);
       const activeSet = new Set(activeIDs);
       // смена active → finished: отмечаем «только что закончилось» (синяя точка)
       if (prevActiveRef.current && !archived) {
@@ -359,12 +475,12 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
       }));
       if (archived) {
         // в архиве свежие (по дате последнего изменения) сверху
-        list.sort((a, b) => b.timeUpdated - a.timeUpdated);
+        list.sort((a, b) => lastTs(b) - lastTs(a));
       } else {
-        // сначала активные, дальше по свежести
+        // сначала активные, дальше по свежести (последняя активность)
         list.sort((a, b) => {
           if (a.active !== b.active) return a.active ? -1 : 1;
-          return b.timeCreated - a.timeCreated;
+          return lastTs(b) - lastTs(a);
         });
       }
       setSessions(list);
@@ -517,6 +633,43 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
         </View>
       </View>
 
+      {/* вкладки чатов: «Все» + пользовательские (долгий тап — переименовать/удалить) + «+» */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={s.tabsScroll}
+        contentContainerStyle={s.tabsRow}
+      >
+        <Pressable style={[s.tabChip, activeTab === null && s.tabChipOn]} onPress={() => setActiveTab(null)}>
+          <Text style={[s.tabText, activeTab === null && s.tabTextOn]}>Все</Text>
+        </Pressable>
+        {tabs.map((t) => (
+          <Pressable
+            key={t.id}
+            style={[s.tabChip, activeTab === t.id && s.tabChipOn]}
+            onPress={() => setActiveTab(t.id)}
+            onLongPress={() => {
+              setTabEditName(t.name);
+              setTabEditing(t);
+            }}
+          >
+            <Text style={[s.tabText, activeTab === t.id && s.tabTextOn]} numberOfLines={1}>
+              {t.name}
+            </Text>
+          </Pressable>
+        ))}
+        <Pressable
+          style={[s.tabChip, s.tabAdd]}
+          onPress={() => {
+            setNewTabName("");
+            setNewTabIds(new Set());
+            setTabCreating(true);
+          }}
+        >
+          <Ionicons name="add" size={18} color={colors.textDim} />
+        </Pressable>
+      </ScrollView>
+
       {error && (
         <Pressable onPress={load} style={s.errRow}>
           <Ionicons name="alert-circle-outline" size={15} color={colors.danger} />
@@ -572,7 +725,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             let last = "";
             for (const it of filtered) {
               if (hasFav(it.id)) continue;
-              const label = dayLabel(it.timeCreated);
+              const label = dayLabel(lastTs(it));
               if (label !== last) {
                 last = label;
                 rows.push({ kind: "h", key: "h_" + label, label });
@@ -619,6 +772,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                       title={titles?.[it.id] ?? it.title}
                       status={statusFor(it)}
                       isFav
+                      draft={drafts[it.id]}
                       swipeAction={swipeAction}
                       handleProps={ctx.handleProps}
                       onOpen={() => {
@@ -645,6 +799,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                 title={titles?.[it.id] ?? it.title}
                 status={statusFor(it)}
                 isFav={hasFav(it.id)}
+                draft={drafts[it.id]}
                 swipeAction={swipeAction}
                 onOpen={() => {
                   setJustDone((prev) => (prev.has(it.id) ? new Set([...prev].filter((x) => x !== it.id)) : prev));
@@ -658,7 +813,9 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
           }}
           ListEmptyComponent={
             <Text style={s.empty}>
-              {favsList.length > 0
+              {activeTab && !(tabs.find((t) => t.id === activeTab)?.ids.length)
+                ? "Вкладка пуста. Долгий тап по чату → «Во вкладку…»."
+                : favsList.length > 0
                 ? "Все чаты в избранном."
                 : filter === "archived"
                 ? "Архив пуст. Свайпни карточку влево — сессия уйдёт сюда."
@@ -688,6 +845,19 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                   <View style={s.menuRowIcon}>
                     <Ionicons name="pencil-outline" size={17} color={colors.text} />
                     <Text style={s.menuRowText}>Переименовать</Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  style={s.menuRow}
+                  onPress={() => {
+                    const it = menuFor;
+                    setMenuFor(null);
+                    setAssignFor(it);
+                  }}
+                >
+                  <View style={s.menuRowIcon}>
+                    <Ionicons name="albums-outline" size={17} color={colors.text} />
+                    <Text style={s.menuRowText}>Во вкладку…</Text>
                   </View>
                 </Pressable>
                 <Pressable
@@ -782,6 +952,131 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
           </View>
         </View>
       </Modal>
+
+      {/* новая вкладка: имя + выбор чатов */}
+      <Modal visible={tabCreating} transparent animationType="slide" onRequestClose={() => setTabCreating(false)}>
+        <View style={s.overlay}>
+          <View style={s.modal}>
+            <Text style={s.title}>Новая вкладка</Text>
+            <TextInput
+              style={s.searchInput}
+              value={newTabName}
+              onChangeText={setNewTabName}
+              placeholder="название вкладки"
+              placeholderTextColor={colors.textDim}
+              autoCapitalize="sentences"
+            />
+            <Text style={[s.cardDir, { marginTop: spacing.s }]}>
+              Чаты во вкладке (можно добавить и позже: долгий тап по чату → «Во вкладку…»)
+            </Text>
+            <FlatList
+              data={sessions}
+              keyExtractor={(item) => item.id}
+              style={{ maxHeight: 280, marginTop: spacing.s }}
+              ItemSeparatorComponent={() => <View style={{ height: spacing.xs }} />}
+              renderItem={({ item }) => {
+                const on = newTabIds.has(item.id);
+                return (
+                  <Pressable
+                    style={[s.card, { marginHorizontal: 0, paddingVertical: spacing.s }, on && { borderColor: colors.accent }]}
+                    onPress={() =>
+                      setNewTabIds((prev) => {
+                        const n = new Set(prev);
+                        if (n.has(item.id)) n.delete(item.id);
+                        else n.add(item.id);
+                        return n;
+                      })
+                    }
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.s }}>
+                      <Ionicons name={on ? "checkbox" : "square-outline"} size={19} color={on ? colors.accent : colors.textDim} />
+                      <Text style={[s.cardTitle, { flex: 1 }]} numberOfLines={1}>
+                        {titles?.[item.id] ?? item.title}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={<Text style={s.cardDir}>Чатов пока нет — создай вкладку пустой и добавь позже.</Text>}
+            />
+            <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={createTab} disabled={!newTabName.trim()}>
+              <Text style={s.btnText}>Создать</Text>
+            </Pressable>
+            <Pressable style={[s.btn, s.btnGhost]} onPress={() => setTabCreating(false)}>
+              <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* редактирование вкладки (долгий тап по вкладке) */}
+      <Modal visible={tabEditing !== null} transparent animationType="slide" onRequestClose={() => setTabEditing(null)}>
+        <View style={s.overlay}>
+          <View style={s.modal}>
+            <Text style={s.title}>Вкладка</Text>
+            <TextInput
+              style={s.searchInput}
+              value={tabEditName}
+              onChangeText={setTabEditName}
+              placeholder="название вкладки"
+              placeholderTextColor={colors.textDim}
+              autoCapitalize="sentences"
+            />
+            <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={renameTab} disabled={!tabEditName.trim()}>
+              <Text style={s.btnText}>Сохранить</Text>
+            </Pressable>
+            <Pressable
+              style={[s.btn, { marginTop: spacing.m, backgroundColor: colors.danger }]}
+              onPress={() => tabEditing && deleteTab(tabEditing)}
+            >
+              <Text style={s.btnText}>Удалить вкладку</Text>
+            </Pressable>
+            <Pressable style={[s.btn, s.btnGhost]} onPress={() => setTabEditing(null)}>
+              <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* «Во вкладку…»: отметить вкладки, где должен быть чат */}
+      <Modal visible={assignFor !== null} transparent animationType="slide" onRequestClose={() => setAssignFor(null)}>
+        <Pressable style={s.overlay} onPress={() => setAssignFor(null)}>
+          <View style={s.modal}>
+            <Text style={s.title} numberOfLines={2}>
+              {assignFor ? (titles?.[assignFor.id] ?? assignFor.title) : ""}
+            </Text>
+            <Text style={[s.cardDir, { marginBottom: spacing.s }]}>Отметь вкладки для этого чата:</Text>
+            {tabs.length === 0 && <Text style={s.cardDir}>Вкладок пока нет — создай первую.</Text>}
+            {tabs.map((t) => {
+              const on = assignFor ? t.ids.includes(assignFor.id) : false;
+              return (
+                <Pressable key={t.id} style={s.menuRow} onPress={() => assignFor && toggleInTab(t.id, assignFor.id)}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <Ionicons name={on ? "checkbox" : "square-outline"} size={19} color={on ? colors.accent : colors.textDim} />
+                    <Text style={[s.menuRowText, { flex: 1 }]} numberOfLines={1}>{t.name}</Text>
+                    <Text style={s.cardDir}>{t.ids.length}</Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+            <Pressable
+              style={[s.btn, { marginTop: spacing.s }]}
+              onPress={() => {
+                const it = assignFor;
+                setAssignFor(null);
+                setNewTabName("");
+                setNewTabIds(new Set(it ? [it.id] : []));
+                setTabCreating(true);
+              }}
+            >
+              <Text style={s.btnText}>Новая вкладка…</Text>
+            </Pressable>
+            <Pressable style={[s.btn, s.btnGhost]} onPress={() => setAssignFor(null)}>
+              <Text style={[s.btnText, { color: colors.text }]}>Готово</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -818,6 +1113,23 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  tabsScroll: { flexGrow: 0, flexShrink: 0 },
+  tabsRow: { gap: spacing.xs, paddingHorizontal: spacing.l, paddingBottom: spacing.s, alignItems: "center" },
+  tabChip: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: spacing.m,
+    paddingVertical: 7,
+    maxWidth: 180,
+  },
+  tabChipOn: { backgroundColor: colors.accent, borderColor: colors.accent },
+  tabAdd: { paddingHorizontal: 10 },
+  tabText: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "600" },
+  tabTextOn: { color: "#fff", fontWeight: "700" },
+  draftLine: { color: colors.text, fontSize: fontSize.s, marginTop: spacing.xs },
+  draftLabel: { color: colors.danger, fontWeight: "700" },
   filterRow: {
     flexDirection: "row",
     gap: spacing.xs,
