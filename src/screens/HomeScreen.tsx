@@ -14,6 +14,8 @@ import {
   Alert,
   PanResponder,
   Animated,
+  KeyboardAvoidingView,
+  Platform,
 } from "react-native";
 import { OpenCodeApi } from "../api";
 import { AsyncStorage, ChatTab } from "../store";
@@ -89,6 +91,30 @@ function whenLabel(ts: number): string {
 /** время последней активности в сессии (сообщения/ответы), иначе создания */
 function lastTs(it: { timeCreated: number; timeUpdated: number }): number {
   return it.timeUpdated || it.timeCreated;
+}
+
+/** «1 чат / 2 чата / 5 чатов» */
+function pluralChats(n: number): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return "чат";
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return "чата";
+  return "чатов";
+}
+
+/** состояние окна «Добавить чаты» (пополнение вкладки, как «Добавить треки» в плеере) */
+interface TabPicker {
+  /** id вкладки, куда добавляем; "" — вкладок ещё нет */
+  targetId: string;
+  /** выбранные чаты */
+  selected: string[];
+  search: string;
+  /** показать строку создания новой вкладки */
+  showNew: boolean;
+  newName: string;
+  /** раскрыт список «Куда» */
+  targetOpen: boolean;
+  status: { text: string; ok: boolean } | null;
 }
 
 /** начало черновика одной строкой — для превью в списке */
@@ -310,15 +336,18 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
   const [tabs, setTabs] = useState<ChatTab[]>([]);
   const [activeTab, setActiveTab] = useState<string | null>(null); // null = «Все»
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  // создание вкладки: имя + выбранные чаты (по умолчанию можно добавить чат из меню)
-  const [tabCreating, setTabCreating] = useState(false);
-  const [newTabName, setNewTabName] = useState("");
-  const [newTabIds, setNewTabIds] = useState<Set<string>>(new Set());
-  // редактирование вкладки (долгий тап по вкладке): переименовать/удалить
+  // редактирование вкладки (долгий тап по вкладке): переименовать/удалить/добавить чаты
   const [tabEditing, setTabEditing] = useState<ChatTab | null>(null);
   const [tabEditName, setTabEditName] = useState("");
-  // «Во вкладку…» из меню чата: какие вкладки содержат этот чат
-  const [assignFor, setAssignFor] = useState<SessionItem | null>(null);
+  // быстрое меню «Добавить во вкладку» из меню чата (как «Добавить в плейлист» в плеере):
+  // список вкладок с галочками, тап сразу добавляет/убирает, меню остаётся открытым
+  const [quickFor, setQuickFor] = useState<SessionItem | null>(null);
+  const [quickStatus, setQuickStatus] = useState<{ text: string; ok: boolean } | null>(null);
+  const [quickNew, setQuickNew] = useState(false);
+  const [quickNewName, setQuickNewName] = useState("");
+  // окно «Добавить чаты»: несколько чатов сразу в одну вкладку
+  const [picker, setPicker] = useState<TabPicker | null>(null);
+  const pickerCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isUnread = (id: string) => (unread?.has(id) ?? false) || justDone.has(id);
 
@@ -378,16 +407,18 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
     AsyncStorage.saveChatTabs("opencode", next).catch(() => {});
   };
 
-  const createTab = () => {
-    const name = newTabName.trim();
-    if (!name) return;
-    const tab: ChatTab = { id: "t" + Date.now().toString(36), name, ids: [...newTabIds] };
-    const next = [...tabs, tab];
-    saveTabs(next);
-    setActiveTab(tab.id);
-    setTabCreating(false);
-    setNewTabName("");
-    setNewTabIds(new Set());
+  const tabNameTaken = (name: string, exceptId?: string) =>
+    tabs.some((t) => t.id !== exceptId && t.name.trim().toLowerCase() === name.trim().toLowerCase());
+
+  /** создать вкладку (сразу с чатами, если переданы) */
+  const addTab = (name: string, ids: string[] = []): ChatTab => {
+    const tab: ChatTab = {
+      id: "t" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36),
+      name,
+      ids,
+    };
+    saveTabs([...tabs, tab]);
+    return tab;
   };
 
   const toggleInTab = (tabId: string, sessionId: string) => {
@@ -403,6 +434,10 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
     if (!tabEditing) return;
     const name = tabEditName.trim();
     if (!name) return;
+    if (tabNameTaken(name, tabEditing.id)) {
+      Alert.alert("Такая вкладка уже есть", "Придумай другое название.");
+      return;
+    }
     saveTabs(tabs.map((t) => (t.id === tabEditing.id ? { ...t, name } : t)));
     setTabEditing(null);
   };
@@ -421,6 +456,147 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
       },
     ]);
   };
+
+  // — быстрое меню «Добавить во вкладку» (как «Добавить в плейлист» в плеере) —
+  const openQuickFor = (it: SessionItem) => {
+    setMenuFor(null);
+    setQuickStatus(null);
+    setQuickNew(false);
+    setQuickNewName("");
+    setQuickFor(it);
+  };
+
+  const quickToggle = (tab: ChatTab) => {
+    if (!quickFor) return;
+    const member = tab.ids.includes(quickFor.id);
+    toggleInTab(tab.id, quickFor.id);
+    setQuickStatus({
+      text: member ? `Убрано из «${tab.name}»` : `Добавлено в «${tab.name}»`,
+      ok: true,
+    });
+  };
+
+  const quickCreate = () => {
+    if (!quickFor) return;
+    const name = quickNewName.trim();
+    if (!name) return;
+    if (tabNameTaken(name)) {
+      setQuickStatus({ text: `Вкладка «${name}» уже есть`, ok: false });
+      return;
+    }
+    addTab(name, [quickFor.id]);
+    setQuickNew(false);
+    setQuickNewName("");
+    setQuickStatus({ text: `Вкладка «${name}» создана`, ok: true });
+  };
+
+  // — окно «Добавить чаты»: несколько чатов сразу в одну вкладку —
+  const openPicker = (opts: { targetId?: string; selected?: string[]; newTab?: boolean } = {}) => {
+    if (pickerCloseTimer.current) {
+      clearTimeout(pickerCloseTimer.current);
+      pickerCloseTimer.current = null;
+    }
+    setQuickFor(null);
+    setTabEditing(null);
+    setMenuFor(null);
+    const preferred = opts.targetId || activeTab || null;
+    const targetId = tabs.find((t) => t.id === preferred)?.id ?? tabs[0]?.id ?? "";
+    const targetTab = tabs.find((t) => t.id === targetId);
+    const selected = (opts.selected ?? []).filter((id) => !(targetTab?.ids.includes(id) ?? false));
+    setPicker({
+      targetId,
+      selected,
+      search: "",
+      showNew: !!opts.newTab || tabs.length === 0,
+      newName: "",
+      targetOpen: false,
+      status: null,
+    });
+  };
+
+  const closePicker = () => {
+    if (pickerCloseTimer.current) {
+      clearTimeout(pickerCloseTimer.current);
+      pickerCloseTimer.current = null;
+    }
+    setPicker(null);
+  };
+
+  const pickerSwitchTarget = (tabId: string) => {
+    setPicker((p) => {
+      if (!p) return p;
+      const tab = tabs.find((t) => t.id === tabId);
+      const inTab = new Set(tab?.ids ?? []);
+      return {
+        ...p,
+        targetId: tabId,
+        targetOpen: false,
+        selected: p.selected.filter((id) => !inTab.has(id)),
+        status: null,
+      };
+    });
+  };
+
+  const pickerCreateTab = () => {
+    if (!picker) return;
+    const name = picker.newName.trim();
+    if (!name) return;
+    if (tabNameTaken(name)) {
+      setPicker({ ...picker, status: { text: `Вкладка «${name}» уже есть`, ok: false } });
+      return;
+    }
+    const tab = addTab(name);
+    // новая вкладка сразу становится целью — остаётся отметить чаты
+    setPicker({
+      ...picker,
+      targetId: tab.id,
+      showNew: false,
+      newName: "",
+      targetOpen: false,
+      status: { text: `Вкладка «${name}» создана`, ok: true },
+    });
+  };
+
+  const pickerToggle = (id: string) => {
+    setPicker((p) => {
+      if (!p) return p;
+      const has = p.selected.includes(id);
+      return {
+        ...p,
+        selected: has ? p.selected.filter((x) => x !== id) : [...p.selected, id],
+        status: null,
+      };
+    });
+  };
+
+  const pickerAdd = () => {
+    if (!picker) return;
+    const target = tabs.find((t) => t.id === picker.targetId);
+    if (!target) return;
+    const sel = picker.selected.filter((id) => !target.ids.includes(id));
+    if (sel.length === 0) {
+      setPicker({ ...picker, status: { text: "Выбери хотя бы один чат", ok: false } });
+      return;
+    }
+    const next = tabs.map((t) => (t.id === target.id ? { ...t, ids: [...t.ids, ...sel] } : t));
+    saveTabs(next);
+    setPicker({
+      ...picker,
+      selected: [],
+      status: { text: `Готово: добавлено ${sel.length} ${pluralChats(sel.length)} в «${target.name}»`, ok: true },
+    });
+    pickerCloseTimer.current = setTimeout(() => {
+      pickerCloseTimer.current = null;
+      setPicker(null);
+    }, 1000);
+  };
+
+  useEffect(
+    () => () => {
+      if (pickerCloseTimer.current) clearTimeout(pickerCloseTimer.current);
+    },
+    []
+  );
 
   const toggleFav = async (id: string) => {
     const next = favs.includes(id) ? favs.filter((x) => x !== id) : [...favs, id];
@@ -658,17 +834,28 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             </Text>
           </Pressable>
         ))}
-        <Pressable
-          style={[s.tabChip, s.tabAdd]}
-          onPress={() => {
-            setNewTabName("");
-            setNewTabIds(new Set());
-            setTabCreating(true);
-          }}
-        >
+        <Pressable style={[s.tabChip, s.tabAdd]} onPress={() => openPicker({ newTab: true })}>
           <Ionicons name="add" size={18} color={colors.textDim} />
         </Pressable>
       </ScrollView>
+
+      {/* активная вкладка: сколько чатов и кнопка «Добавить чаты» (несколько сразу) */}
+      {activeTab &&
+        (() => {
+          const tab = tabs.find((t) => t.id === activeTab);
+          if (!tab) return null;
+          return (
+            <View style={s.tabBar}>
+              <Text style={s.tabBarInfo} numberOfLines={1}>
+                {tab.ids.length} {pluralChats(tab.ids.length)} во вкладке
+              </Text>
+              <Pressable style={s.tabBarBtn} onPress={() => openPicker({ targetId: tab.id })}>
+                <Ionicons name="add-circle-outline" size={16} color={colors.accent} />
+                <Text style={s.tabBarBtnText}>Добавить чаты</Text>
+              </Pressable>
+            </View>
+          );
+        })()}
 
       {error && (
         <Pressable onPress={load} style={s.errRow}>
@@ -814,7 +1001,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
           ListEmptyComponent={
             <Text style={s.empty}>
               {activeTab && !(tabs.find((t) => t.id === activeTab)?.ids.length)
-                ? "Вкладка пуста. Долгий тап по чату → «Во вкладку…»."
+                ? "Вкладка пуста. Нажми «Добавить чаты» сверху или долгий тап по чату → «Во вкладку…»."
                 : favsList.length > 0
                 ? "Все чаты в избранном."
                 : filter === "archived"
@@ -851,8 +1038,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                   style={s.menuRow}
                   onPress={() => {
                     const it = menuFor;
-                    setMenuFor(null);
-                    setAssignFor(it);
+                    openQuickFor(it);
                   }}
                 >
                   <View style={s.menuRowIcon}>
@@ -898,11 +1084,11 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
 
       {/* переименование */}
       <Modal visible={renaming !== null} transparent animationType="slide" onRequestClose={() => setRenaming(null)}>
-        <View style={s.overlay}>
+        <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <View style={s.modal}>
-            <Text style={s.title}>Новое название</Text>
+            <Text style={[s.title, { flex: 0, marginBottom: spacing.s }]}>Новое название</Text>
             <TextInput
-              style={s.searchInput}
+              style={[s.newInput, { fontSize: fontSize.m, paddingVertical: 10 }]}
               value={renameText}
               onChangeText={setRenameText}
               placeholder="название сессии"
@@ -917,7 +1103,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
               <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       <Modal visible={creating} transparent animationType="slide">
@@ -953,69 +1139,18 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
         </View>
       </Modal>
 
-      {/* новая вкладка: имя + выбор чатов */}
-      <Modal visible={tabCreating} transparent animationType="slide" onRequestClose={() => setTabCreating(false)}>
-        <View style={s.overlay}>
-          <View style={s.modal}>
-            <Text style={s.title}>Новая вкладка</Text>
-            <TextInput
-              style={s.searchInput}
-              value={newTabName}
-              onChangeText={setNewTabName}
-              placeholder="название вкладки"
-              placeholderTextColor={colors.textDim}
-              autoCapitalize="sentences"
-            />
-            <Text style={[s.cardDir, { marginTop: spacing.s }]}>
-              Чаты во вкладке (можно добавить и позже: долгий тап по чату → «Во вкладку…»)
-            </Text>
-            <FlatList
-              data={sessions}
-              keyExtractor={(item) => item.id}
-              style={{ maxHeight: 280, marginTop: spacing.s }}
-              ItemSeparatorComponent={() => <View style={{ height: spacing.xs }} />}
-              renderItem={({ item }) => {
-                const on = newTabIds.has(item.id);
-                return (
-                  <Pressable
-                    style={[s.card, { marginHorizontal: 0, paddingVertical: spacing.s }, on && { borderColor: colors.accent }]}
-                    onPress={() =>
-                      setNewTabIds((prev) => {
-                        const n = new Set(prev);
-                        if (n.has(item.id)) n.delete(item.id);
-                        else n.add(item.id);
-                        return n;
-                      })
-                    }
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.s }}>
-                      <Ionicons name={on ? "checkbox" : "square-outline"} size={19} color={on ? colors.accent : colors.textDim} />
-                      <Text style={[s.cardTitle, { flex: 1 }]} numberOfLines={1}>
-                        {titles?.[item.id] ?? item.title}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              }}
-              ListEmptyComponent={<Text style={s.cardDir}>Чатов пока нет — создай вкладку пустой и добавь позже.</Text>}
-            />
-            <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={createTab} disabled={!newTabName.trim()}>
-              <Text style={s.btnText}>Создать</Text>
-            </Pressable>
-            <Pressable style={[s.btn, s.btnGhost]} onPress={() => setTabCreating(false)}>
-              <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
       {/* редактирование вкладки (долгий тап по вкладке) */}
       <Modal visible={tabEditing !== null} transparent animationType="slide" onRequestClose={() => setTabEditing(null)}>
-        <View style={s.overlay}>
+        <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <View style={s.modal}>
-            <Text style={s.title}>Вкладка</Text>
+            <Text style={[s.title, { flex: 0, marginBottom: spacing.s }]}>Вкладка</Text>
+            {tabEditing && (
+              <Text style={[s.cardDir, { marginBottom: spacing.s }]}>
+                {tabEditing.ids.length} {pluralChats(tabEditing.ids.length)} во вкладке
+              </Text>
+            )}
             <TextInput
-              style={s.searchInput}
+              style={[s.newInput, { fontSize: fontSize.m, paddingVertical: 10 }]}
               value={tabEditName}
               onChangeText={setTabEditName}
               placeholder="название вкладки"
@@ -1024,6 +1159,12 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             />
             <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={renameTab} disabled={!tabEditName.trim()}>
               <Text style={s.btnText}>Сохранить</Text>
+            </Pressable>
+            <Pressable
+              style={[s.btn, { marginTop: spacing.m, backgroundColor: colors.accentDark }]}
+              onPress={() => tabEditing && openPicker({ targetId: tabEditing.id })}
+            >
+              <Text style={s.btnText}>＋ Добавить чаты…</Text>
             </Pressable>
             <Pressable
               style={[s.btn, { marginTop: spacing.m, backgroundColor: colors.danger }]}
@@ -1035,47 +1176,327 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
               <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* «Во вкладку…»: отметить вкладки, где должен быть чат */}
-      <Modal visible={assignFor !== null} transparent animationType="slide" onRequestClose={() => setAssignFor(null)}>
-        <Pressable style={s.overlay} onPress={() => setAssignFor(null)}>
-          <View style={s.modal}>
-            <Text style={s.title} numberOfLines={2}>
-              {assignFor ? (titles?.[assignFor.id] ?? assignFor.title) : ""}
-            </Text>
-            <Text style={[s.cardDir, { marginBottom: spacing.s }]}>Отметь вкладки для этого чата:</Text>
-            {tabs.length === 0 && <Text style={s.cardDir}>Вкладок пока нет — создай первую.</Text>}
-            {tabs.map((t) => {
-              const on = assignFor ? t.ids.includes(assignFor.id) : false;
-              return (
-                <Pressable key={t.id} style={s.menuRow} onPress={() => assignFor && toggleInTab(t.id, assignFor.id)}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <Ionicons name={on ? "checkbox" : "square-outline"} size={19} color={on ? colors.accent : colors.textDim} />
-                    <Text style={[s.menuRowText, { flex: 1 }]} numberOfLines={1}>{t.name}</Text>
-                    <Text style={s.cardDir}>{t.ids.length}</Text>
-                  </View>
+      {/* «Во вкладку…»: быстрое меню, как «Добавить в плейлист» в плеере.
+          Тап по вкладке сразу добавляет/убирает чат, меню остаётся открытым. */}
+      <Modal visible={quickFor !== null} transparent animationType="slide" onRequestClose={() => setQuickFor(null)}>
+        <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+          {quickFor && (
+            <View style={s.quickCard}>
+              <View style={s.sheetHead}>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.eyebrow}>ДОБАВИТЬ ВО ВКЛАДКУ</Text>
+                  <Text style={s.sheetTitle} numberOfLines={1}>
+                    {titles?.[quickFor.id] ?? quickFor.title}
+                  </Text>
+                </View>
+                <Pressable style={s.sheetClose} hitSlop={10} onPress={() => setQuickFor(null)}>
+                  <Ionicons name="close" size={22} color={colors.textDim} />
                 </Pressable>
+              </View>
+              <ScrollView style={{ maxHeight: 300, flexGrow: 0, flexShrink: 1 }} keyboardShouldPersistTaps="handled">
+                {tabs.length === 0 && <Text style={s.quickEmpty}>Вкладок пока нет — создай первую ниже.</Text>}
+                {tabs.map((t) => {
+                  const on = t.ids.includes(quickFor.id);
+                  return (
+                    <Pressable key={t.id} style={s.quickRow} onPress={() => quickToggle(t)}>
+                      <Ionicons
+                        name={on ? "checkmark-circle" : "ellipse-outline"}
+                        size={22}
+                        color={on ? colors.accent : colors.textDim}
+                      />
+                      <Text style={[s.quickRowName, on && { color: "#a9c0ff" }]} numberOfLines={1}>
+                        {t.name}
+                      </Text>
+                      <Text style={s.quickRowCount}>{t.ids.length}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              {quickStatus && (
+                <Text style={[s.sheetStatus, { color: quickStatus.ok ? colors.ok : colors.danger }]}>
+                  {quickStatus.text}
+                </Text>
+              )}
+              {quickNew && (
+                <View style={s.newRow}>
+                  <TextInput
+                    style={[s.newInput, { flex: 1 }]}
+                    value={quickNewName}
+                    onChangeText={setQuickNewName}
+                    placeholder="Название вкладки"
+                    placeholderTextColor={colors.textDim}
+                    autoCapitalize="sentences"
+                    autoFocus
+                  />
+                  <Pressable
+                    style={[s.newBtn, !quickNewName.trim() && { opacity: 0.5 }]}
+                    onPress={quickCreate}
+                    disabled={!quickNewName.trim()}
+                  >
+                    <Text style={s.newBtnText}>Создать</Text>
+                  </Pressable>
+                </View>
+              )}
+              <View style={s.quickFoot}>
+                <Pressable
+                  hitSlop={10}
+                  onPress={() => {
+                    setQuickNew(true);
+                    setQuickStatus(null);
+                  }}
+                >
+                  <Text style={s.textBtnText}>＋ Новая вкладка</Text>
+                </Pressable>
+                <Pressable
+                  hitSlop={10}
+                  onPress={() => openPicker({ selected: [quickFor.id], targetId: activeTab ?? undefined })}
+                >
+                  <Text style={s.textBtnText}>Выбрать несколько…</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* «Добавить чаты»: пополнение вкладки, как «Добавить треки» в плеере */}
+      <Modal visible={picker !== null} transparent animationType="slide" onRequestClose={closePicker}>
+        <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+          {picker &&
+            (() => {
+              const targetTab = tabs.find((t) => t.id === picker.targetId) ?? null;
+              const needle = picker.search.trim().toLowerCase();
+              const cands = needle
+                ? sessions.filter((it) =>
+                    ((titles?.[it.id] ?? it.title) + " " + it.directory).toLowerCase().includes(needle)
+                  )
+                : sessions;
+              // выбранные — наверх, остальное в порядке списка (активные и свежие сверху)
+              const sorted = [...cands].sort(
+                (a, b) => Number(picker.selected.includes(b.id)) - Number(picker.selected.includes(a.id))
               );
-            })}
-            <Pressable
-              style={[s.btn, { marginTop: spacing.s }]}
-              onPress={() => {
-                const it = assignFor;
-                setAssignFor(null);
-                setNewTabName("");
-                setNewTabIds(new Set(it ? [it.id] : []));
-                setTabCreating(true);
-              }}
-            >
-              <Text style={s.btnText}>Новая вкладка…</Text>
-            </Pressable>
-            <Pressable style={[s.btn, s.btnGhost]} onPress={() => setAssignFor(null)}>
-              <Text style={[s.btnText, { color: colors.text }]}>Готово</Text>
-            </Pressable>
-          </View>
-        </Pressable>
+              return (
+                <View style={[s.modal, s.pickCard]}>
+                  <View style={s.sheetHead}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.eyebrow}>ПОПОЛНЕНИЕ ВКЛАДКИ</Text>
+                      <Text style={s.sheetTitle}>Добавить чаты</Text>
+                    </View>
+                    <Pressable style={s.sheetClose} hitSlop={10} onPress={closePicker}>
+                      <Ionicons name="close" size={22} color={colors.textDim} />
+                    </Pressable>
+                  </View>
+                  <ScrollView style={s.pickBody} keyboardShouldPersistTaps="handled">
+                  <Text style={s.sheetText}>
+                    {targetTab
+                      ? `Отметь чаты, которые попадут во вкладку «${targetTab.name}».`
+                      : "Вкладок пока нет — создай первую, затем отметь чаты."}
+                  </Text>
+
+                  <Text style={s.fieldLabel}>Куда</Text>
+                  <Pressable
+                    style={[s.targetBtn, picker.targetOpen && { borderColor: colors.accent }]}
+                    onPress={() => setPicker({ ...picker, targetOpen: !picker.targetOpen })}
+                  >
+                    <View style={s.targetDot}>
+                      <Text style={s.targetDotText}>
+                        {(targetTab ? targetTab.name.trim().charAt(0) : "?").toUpperCase() || "?"}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[s.targetName, !targetTab && { color: colors.textDim }]} numberOfLines={1}>
+                        {targetTab ? targetTab.name : tabs.length ? "Выбери вкладку" : "Вкладок пока нет"}
+                      </Text>
+                      <Text style={s.targetMeta} numberOfLines={1}>
+                        {targetTab
+                          ? `${targetTab.ids.length} ${pluralChats(targetTab.ids.length)} · без копий`
+                          : "Создай вкладку ниже"}
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name={picker.targetOpen ? "chevron-up" : "chevron-down"}
+                      size={18}
+                      color={colors.textDim}
+                    />
+                  </Pressable>
+                  {picker.targetOpen && (
+                    <View style={s.targetList}>
+                      {tabs.map((t) => {
+                        const on = t.id === picker.targetId;
+                        return (
+                          <Pressable
+                            key={t.id}
+                            style={[s.targetRow, on && s.targetRowOn]}
+                            onPress={() => pickerSwitchTarget(t.id)}
+                          >
+                            <View style={s.targetRowArt}>
+                              <Text style={s.targetDotText}>
+                                {(t.name.trim().charAt(0) || "?").toUpperCase()}
+                              </Text>
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={s.pickTitle} numberOfLines={1}>
+                                {t.name}
+                              </Text>
+                              <Text style={s.targetMeta}>
+                                {t.ids.length} {pluralChats(t.ids.length)}
+                              </Text>
+                            </View>
+                            {on && <Ionicons name="checkmark" size={17} color={colors.accent} />}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  {!picker.targetOpen && (
+                    <>
+                      <View style={s.pickSearchWrap}>
+                        <Ionicons name="search-outline" size={16} color={colors.textDim} />
+                        <TextInput
+                          style={s.pickSearchInput}
+                          value={picker.search}
+                          onChangeText={(v) => setPicker({ ...picker, search: v })}
+                          placeholder="Найти чат по названию или папке"
+                          placeholderTextColor={colors.textDim}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                        />
+                        {picker.search.length > 0 && (
+                          <Pressable hitSlop={10} onPress={() => setPicker({ ...picker, search: "" })}>
+                            <Ionicons name="close" size={15} color={colors.textDim} />
+                          </Pressable>
+                        )}
+                      </View>
+
+                      {picker.showNew && (
+                        <View style={s.newRow}>
+                          <TextInput
+                            style={[s.newInput, { flex: 1 }]}
+                            value={picker.newName}
+                            onChangeText={(v) => setPicker({ ...picker, newName: v })}
+                            placeholder="Название новой вкладки"
+                            placeholderTextColor={colors.textDim}
+                            autoCapitalize="sentences"
+                            autoFocus
+                          />
+                          <Pressable
+                            style={[s.newBtn, !picker.newName.trim() && { opacity: 0.5 }]}
+                            onPress={pickerCreateTab}
+                            disabled={!picker.newName.trim()}
+                          >
+                            <Text style={s.newBtnText}>Создать</Text>
+                          </Pressable>
+                        </View>
+                      )}
+
+                      {targetTab ? (
+                        <>
+                          <View style={s.pickSummary}>
+                            <Text style={s.pickSummaryText}>
+                              {picker.selected.length
+                                ? `Выбрано: ${picker.selected.length}`
+                                : "Ничего не выбрано"}
+                            </Text>
+                            {picker.selected.length > 0 && (
+                              <Pressable
+                                hitSlop={10}
+                                onPress={() => setPicker({ ...picker, selected: [], status: null })}
+                              >
+                                <Text style={s.pickClear}>Снять выбор</Text>
+                              </Pressable>
+                            )}
+                          </View>
+                          <View style={s.pickList}>
+                            {sorted.map((it) => {
+                              const locked = targetTab.ids.includes(it.id);
+                              const on = picker.selected.includes(it.id);
+                              const others = tabs
+                                .filter((t) => t.id !== targetTab.id && t.ids.includes(it.id))
+                                .map((t) => t.name);
+                              return (
+                                <Pressable
+                                  key={it.id}
+                                  style={[s.pickRow, on && s.pickRowOn, locked && { opacity: 0.5 }]}
+                                  disabled={locked}
+                                  onPress={() => pickerToggle(it.id)}
+                                >
+                                  <Ionicons
+                                    name={locked ? "lock-closed-outline" : on ? "checkbox" : "square-outline"}
+                                    size={19}
+                                    color={on ? colors.accent : colors.textDim}
+                                  />
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={s.pickTitle} numberOfLines={1}>
+                                      {titles?.[it.id] ?? it.title}
+                                    </Text>
+                                    <Text style={s.pickSub} numberOfLines={1}>
+                                      {it.directory || "(нет пути)"}
+                                    </Text>
+                                  </View>
+                                  <Text style={s.pickWhere} numberOfLines={1}>
+                                    {locked
+                                      ? "уже здесь"
+                                      : others.length
+                                      ? others.join(", ")
+                                      : whenLabel(lastTs(it))}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                            {sorted.length === 0 && <Text style={s.quickEmpty}>Ничего не нашлось</Text>}
+                          </View>
+                        </>
+                      ) : (
+                        <Text style={[s.quickEmpty, { marginVertical: spacing.l }]}>
+                          Вкладок пока нет — введи название и нажми «Создать».
+                        </Text>
+                      )}
+                    </>
+                  )}
+                  </ScrollView>
+
+                  {picker.status && (
+                    <Text
+                      style={[s.sheetStatus, { color: picker.status.ok ? colors.ok : colors.danger }]}
+                    >
+                      {picker.status.text}
+                    </Text>
+                  )}
+
+                  <View style={s.pickActions}>
+                    <Pressable
+                      style={[s.secondaryBtn, { alignSelf: "flex-start" }]}
+                      onPress={() => setPicker({ ...picker, showNew: true, targetOpen: false })}
+                    >
+                      <Text style={s.secondaryBtnText}>＋ Новая вкладка</Text>
+                    </Pressable>
+                    <View style={{ flexDirection: "row", gap: spacing.s, marginTop: spacing.s }}>
+                      <Pressable style={[s.secondaryBtn, { flex: 1 }]} onPress={closePicker}>
+                        <Text style={s.secondaryBtnText}>Отмена</Text>
+                      </Pressable>
+                      <Pressable
+                        style={[
+                          s.primaryBtn,
+                          { flex: 1.4 },
+                          (picker.selected.length === 0 || !targetTab) && { opacity: 0.45 },
+                        ]}
+                        onPress={pickerAdd}
+                        disabled={picker.selected.length === 0 || !targetTab}
+                      >
+                        <Text style={s.primaryBtnText}>
+                          {picker.selected.length ? `Добавить (${picker.selected.length})` : "Добавить"}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              );
+            })()}
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -1236,4 +1657,197 @@ const s = StyleSheet.create({
   },
   menuRowIcon: { flexDirection: "row", alignItems: "center", gap: 10 },
   menuRowText: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
+
+  // — вкладки: панель активной вкладки, быстрое меню, окно «Добавить чаты» —
+  tabBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginHorizontal: spacing.l,
+    marginBottom: spacing.s,
+    gap: spacing.s,
+  },
+  tabBarInfo: { color: colors.textDim, fontSize: fontSize.s, flex: 1 },
+  tabBarBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: spacing.m,
+    paddingVertical: 6,
+  },
+  tabBarBtnText: { color: colors.accent, fontSize: fontSize.s, fontWeight: "600" },
+
+  quickCard: {
+    backgroundColor: colors.bg,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: spacing.l,
+    paddingBottom: spacing.xl,
+    maxHeight: "80%",
+  },
+  quickEmpty: { color: colors.textDim, fontSize: fontSize.s, paddingVertical: spacing.m, textAlign: "center" },
+  quickRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: spacing.s,
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  quickRowName: { color: colors.text, fontSize: fontSize.m, fontWeight: "500", flex: 1 },
+  quickRowCount: { color: colors.textDim, fontSize: fontSize.s },
+  quickFoot: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    marginTop: spacing.s,
+    paddingTop: spacing.m,
+  },
+  textBtn: {},
+  textBtnText: { color: colors.accent, fontSize: fontSize.s, fontWeight: "600" },
+
+  pickCard: { maxHeight: "94%", paddingBottom: spacing.m },
+  pickBody: { flexShrink: 1 },
+  sheetHead: { flexDirection: "row", alignItems: "flex-start", gap: spacing.m, marginBottom: spacing.s },
+  eyebrow: { color: "#9bb5ff", fontSize: 11, fontWeight: "700", letterSpacing: 1.2 },
+  sheetTitle: { color: colors.text, fontSize: fontSize.xl, fontWeight: "700", marginTop: 2 },
+  sheetClose: { padding: spacing.xs },
+  sheetText: { color: colors.textDim, fontSize: fontSize.s, lineHeight: 19, marginBottom: spacing.m },
+  fieldLabel: { color: colors.textDim, fontSize: fontSize.s, marginBottom: 5 },
+  targetBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: spacing.s,
+  },
+  targetDot: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.accentDark,
+  },
+  targetDotText: { color: "#dfe7ff", fontSize: fontSize.m, fontWeight: "700" },
+  targetName: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
+  targetMeta: { color: colors.textDim, fontSize: fontSize.s, marginTop: 1 },
+  targetList: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 4,
+    marginBottom: spacing.s,
+  },
+  targetRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: spacing.s,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  targetRowOn: { backgroundColor: "rgba(79,140,255,0.12)" },
+  targetRowArt: {
+    width: 30,
+    height: 30,
+    borderRadius: 7,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.accentDark,
+  },
+  pickSearchWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.s,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: spacing.m,
+    marginBottom: spacing.s,
+  },
+  pickSearchInput: { flex: 1, color: colors.text, fontSize: fontSize.s, paddingVertical: 8 },
+  newRow: {
+    flexDirection: "row",
+    gap: spacing.s,
+    alignItems: "center",
+    marginBottom: spacing.s,
+  },
+  newInput: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    color: colors.text,
+    fontSize: fontSize.s,
+  },
+  newBtn: {
+    backgroundColor: colors.accent,
+    borderRadius: 8,
+    paddingHorizontal: spacing.m,
+    paddingVertical: 10,
+  },
+  newBtnText: { color: "#fff", fontSize: fontSize.s, fontWeight: "600" },
+  pickSummary: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 6,
+    minHeight: 20,
+  },
+  pickSummaryText: { color: colors.textDim, fontSize: fontSize.s },
+  pickClear: { color: "#7fa8ff", fontSize: fontSize.s, fontWeight: "600" },
+  pickList: {
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    backgroundColor: colors.surface,
+    padding: 4,
+    marginBottom: spacing.s,
+  },
+  pickRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: spacing.s,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  pickRowOn: { backgroundColor: "rgba(79,140,255,0.12)" },
+  pickTitle: { color: colors.text, fontSize: fontSize.s, fontWeight: "500" },
+  pickSub: { color: colors.textDim, fontSize: 11, marginTop: 1 },
+  pickWhere: { color: colors.textDim, fontSize: 11, maxWidth: "32%", flexShrink: 0 },
+  sheetStatus: { fontSize: fontSize.s, minHeight: 18, marginBottom: spacing.xs },
+  pickActions: { marginTop: spacing.xs },
+  secondaryBtn: {
+    backgroundColor: colors.surface2,
+    borderRadius: 9,
+    paddingHorizontal: spacing.m,
+    paddingVertical: 11,
+    alignItems: "center",
+  },
+  secondaryBtnText: { color: "#dbe5ff", fontSize: fontSize.s, fontWeight: "600" },
+  primaryBtn: {
+    backgroundColor: colors.accent,
+    borderRadius: 9,
+    paddingHorizontal: spacing.m,
+    paddingVertical: 11,
+    alignItems: "center",
+  },
+  primaryBtnText: { color: "#fff", fontSize: fontSize.s, fontWeight: "700" },
 });
