@@ -28,7 +28,7 @@ import { File, Paths, Directory } from "expo-file-system";
 import { voiceNative } from "../voice";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import Clipboard from "@react-native-clipboard/clipboard";
-import { OpenCodeApi, RenderMessage, RenderPart, Decision, PromptFile, basicAuthHeader, QuestionForm, QuestionField, FormValue, formErrorText } from "../api";
+import { OpenCodeApi, RenderMessage, RenderPart, Decision, PromptFile, basicAuthHeader, QuestionForm, QuestionField, FormValue, formErrorText, InboxItem } from "../api";
 import { subscribeSession, BusEvent, PermissionRequest } from "../events";
 import { AsyncStorage } from "../store";
 import ReorderList from "../components/ReorderList";
@@ -52,6 +52,10 @@ interface ChatBubble {
   parts: RenderPart[];
   /** время создания (для времени в пузыре, как в ТГ) */
   time?: number;
+  /** сообщение ещё в очереди (inbox) — агенту не доставлено */
+  queued?: boolean;
+  /** id элемента inbox (для отмены из очереди) */
+  inboxId?: string;
 }
 
 interface PermCard {
@@ -512,7 +516,13 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
 
   const loadMessages = useCallback(async () => {
     try {
-      const msgs: RenderMessage[] = await api.messages(sessionID);
+      // сообщения + очередь (inbox): принятое, но ещё не доставленное агенту,
+      // показываем отдельными пузырями с пометкой «В очереди»
+      const [msgsRaw, inboxRaw] = await Promise.all([
+        api.messages(sessionID),
+        api.inbox(sessionID).catch(() => [] as InboxItem[]),
+      ]);
+      const msgs: RenderMessage[] = msgsRaw;
       // сервер может вернуть любой порядок — сортируем по времени
       msgs.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
       const list: ChatBubble[] = msgs.map((m, i) => {
@@ -526,9 +536,26 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
           time: m.time,
         };
       });
-      // дедупликация локального эха: текст уже пришёл с сервера → убираем
+      // очередь — в конец (это ещё не доставленные сообщения пользователя)
+      const queued: ChatBubble[] = [...inboxRaw]
+        .sort((a, b) => a.time - b.time)
+        .map((q) => {
+          const parts: RenderPart[] = [];
+          if (q.text) parts.push({ kind: "text", text: q.text });
+          for (const f of q.files) parts.push({ kind: "file", label: f.label, mime: f.mime });
+          return {
+            key: `inbox-${q.id}`,
+            inboxId: q.id,
+            role: "user",
+            parts,
+            time: q.time,
+            queued: true,
+          };
+        });
+      const all = [...list, ...queued];
+      // дедупликация локального эха: текст уже пришёл с сервера или виден в очереди → убираем
       const serverTexts = new Set(
-        list
+        all
           .filter((b) => b.role === "user")
           .map((b) => b.parts.filter((p) => p.kind === "text").map((p) => p.text).join("\n"))
       );
@@ -538,10 +565,10 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
         const locals = prev.filter((b) => b.key.startsWith("local-"));
         const leftover = locals.filter((b) => {
           const txt = b.parts.filter((p) => p.kind === "text").map((p) => p.text).join("\n");
-          const old = Date.now() - Number(b.key.slice(6)) > 30000;
+          const old = Date.now() - Number(b.key.slice(6)) > 120000;
           return !serverTexts.has(txt) && !old;
         });
-        const final = [...list, ...leftover];
+        const final = [...all, ...leftover];
         // без изменений — не ререндерим (иначе список дёргается каждые 1.6с)
         // пустой чат: prev[prev.length-1] === undefined — обращаться к .parts нельзя
         const lastSame =
@@ -836,7 +863,10 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
     const shown: RenderPart[] = [];
     if (text) shown.push({ kind: "text", text });
     for (const a of sentFiles) shown.push({ kind: "file", label: a.filename, mime: a.mime, url: a.uri });
-    setBubbles((prev) => [...prev, { key: `local-${Date.now()}`, role: "user", parts: shown }]);
+    setBubbles((prev) => [
+      ...prev,
+      { key: `local-${Date.now()}`, role: "user", parts: shown, queued: busyRef.current || undefined },
+    ]);
     // чип убирается сразу — фото уже в чате, а не «лежит на следующее сообщение»
     setAttachments([]);
     const files: PromptFile[] = [];
@@ -915,6 +945,22 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
       ]);
     } catch (e: any) {
       setError(e?.message ?? String(e));
+    }
+  };
+
+  /** убрать своё сообщение из очереди (inbox), пока агент его ещё не забрал */
+  const cancelQueued = async (b: ChatBubble) => {
+    const id = b.inboxId;
+    if (!id) return;
+    setError(null);
+    try {
+      await api.cancelInbox(sessionID, id);
+      setBubbles((prev) => prev.filter((x) => x.key !== b.key));
+      await loadMessages();
+      await pollState();
+    } catch (e: any) {
+      setError(e?.message ?? String(e));
+      loadMessages();
     }
   };
 
@@ -1730,6 +1776,7 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
         scrollEventThrottle={100}
         renderItem={({ item }) => {
           const isUser = item.role === "user";
+          const isQueued = !!item.queued;
           const isStreamBubble = item.key.startsWith("stream-");
           return (
             <View
@@ -1741,7 +1788,7 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
                 gap: spacing.xs,
               }}
             >
-              {isUser && <BubbleMenuBtn onOpen={() => openMenu(item)} />}
+              {isUser && !isQueued && <BubbleMenuBtn onOpen={() => openMenu(item)} />}
               <Pressable
                 style={[s.bubble, isUser ? s.bubbleUser : s.bubbleBot]}
                 onLongPress={() => copyBubble(item)}
@@ -1839,6 +1886,17 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
                   flushImgs();
                   return nodes;
                 })()}
+                {isQueued ? (
+                  <View style={s.queueRow}>
+                    <Ionicons name="time-outline" size={12} color="rgba(255,255,255,0.8)" />
+                    <Text style={s.queueText}>В очереди</Text>
+                    {item.inboxId ? (
+                      <Pressable onPress={() => cancelQueued(item)} hitSlop={8}>
+                        <Text style={s.queueCancel}>Отменить</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ) : null}
                 {item.time ? (
                   <Text style={[s.bubbleTime, isUser && { color: "rgba(255,255,255,0.65)" }]}>
                     {new Date(item.time).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })},{" "}
@@ -2816,6 +2874,24 @@ const s = StyleSheet.create({
     alignSelf: "flex-end",
     marginTop: 3,
     textAlign: "right",
+  },
+  queueRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 4,
+    alignSelf: "flex-end",
+  },
+  queueText: {
+    color: "rgba(255,255,255,0.8)",
+    fontSize: fontSize.s,
+  },
+  queueCancel: {
+    color: "#fff",
+    fontSize: fontSize.s,
+    fontWeight: "700",
+    textDecorationLine: "underline",
+    marginLeft: 4,
   },
   statusBar: {
     flexDirection: "row",

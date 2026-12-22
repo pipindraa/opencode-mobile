@@ -256,6 +256,15 @@ export interface RenderMessage {
   time?: number;
 }
 
+/** Сообщение в очереди сессии (inbox): принято сервером, но ещё не доставлено агенту */
+export interface InboxItem {
+  id: string;
+  text: string;
+  time: number;
+  delivery: "steer" | "queue";
+  files: { label: string; mime: string }[];
+}
+
 /**
  * URI, пригодный к загрузке С ТЕЛЕФОНА: http(s), data:, content: или локальный
  * файл телефона (file:///data/..., file:///storage/...). У форка в файлах
@@ -594,6 +603,34 @@ class OpenCodeApi {
     } as any);
     if (!res.ok) throw new ApiError(`Не удалось загрузить файл: ${res.status}`, res.status);
     return path;
+  }
+
+  /** очередь сессии (inbox): сообщения, принятые сервером, но ещё не доставленные агенту */
+  async inbox(sessionID: string): Promise<InboxItem[]> {
+    const data = await this.req(`/api/session/${sessionID}/inbox`);
+    return extractList(data)
+      .filter((x: any) => x?.type === "user")
+      .map((x: any) => ({
+        id: String(x?.id ?? ""),
+        text: String(x?.payload?.text ?? ""),
+        time: Number(x?.time?.created ?? 0) || 0,
+        delivery: x?.delivery === "steer" ? ("steer" as const) : ("queue" as const),
+        files: Array.isArray(x?.payload?.files)
+          ? x.payload.files.map((f: any) => ({
+              label: String(f?.name ?? "файл"),
+              mime: String(f?.mime ?? ""),
+            }))
+          : [],
+      }))
+      .filter((x) => x.id);
+  }
+
+  /** убрать сообщение из очереди (ещё не доставлено агенту) */
+  async cancelInbox(sessionID: string, inboxID: string): Promise<void> {
+    await this.req(`/api/session/${sessionID}/inbox/${encodeURIComponent(inboxID)}`, {
+      method: "DELETE",
+      json: {},
+    });
   }
 
   async prompt(sessionID: string, text: string, delivery?: "steer" | "queue", files?: PromptFile[]): Promise<void> {
