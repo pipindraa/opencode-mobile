@@ -819,43 +819,43 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
         <Pressable style={[s.tabChip, activeTab === null && s.tabChipOn]} onPress={() => setActiveTab(null)}>
           <Text style={[s.tabText, activeTab === null && s.tabTextOn]}>Все</Text>
         </Pressable>
-        {tabs.map((t) => (
-          <Pressable
-            key={t.id}
-            style={[s.tabChip, activeTab === t.id && s.tabChipOn]}
-            onPress={() => setActiveTab(t.id)}
-            onLongPress={() => {
-              setTabEditName(t.name);
-              setTabEditing(t);
-            }}
-          >
-            <Text style={[s.tabText, activeTab === t.id && s.tabTextOn]} numberOfLines={1}>
-              {t.name}
-            </Text>
-          </Pressable>
-        ))}
+        {tabs.map((t) => {
+          const on = activeTab === t.id;
+          return (
+            <View key={t.id} style={[s.tabChip, s.tabChipSplit, on && s.tabChipOn]}>
+              <Pressable
+                style={s.tabChipMain}
+                onPress={() => setActiveTab(t.id)}
+                onLongPress={() => {
+                  setTabEditName(t.name);
+                  setTabEditing(t);
+                }}
+              >
+                <Text style={[s.tabText, on && s.tabTextOn]} numberOfLines={1}>
+                  {t.name}
+                  <Text style={[s.tabCount, on && s.tabCountOn]}> · {t.ids.length}</Text>
+                </Text>
+              </Pressable>
+              {on && (
+                <Pressable
+                  style={s.tabChipAdd}
+                  hitSlop={6}
+                  onPress={() => openPicker({ targetId: t.id })}
+                  onLongPress={() => {
+                    setTabEditName(t.name);
+                    setTabEditing(t);
+                  }}
+                >
+                  <Ionicons name="add" size={17} color="#fff" />
+                </Pressable>
+              )}
+            </View>
+          );
+        })}
         <Pressable style={[s.tabChip, s.tabAdd]} onPress={() => openPicker({ newTab: true })}>
           <Ionicons name="add" size={18} color={colors.textDim} />
         </Pressable>
       </ScrollView>
-
-      {/* активная вкладка: сколько чатов и кнопка «Добавить чаты» (несколько сразу) */}
-      {activeTab &&
-        (() => {
-          const tab = tabs.find((t) => t.id === activeTab);
-          if (!tab) return null;
-          return (
-            <View style={s.tabBar}>
-              <Text style={s.tabBarInfo} numberOfLines={1}>
-                {tab.ids.length} {pluralChats(tab.ids.length)} во вкладке
-              </Text>
-              <Pressable style={s.tabBarBtn} onPress={() => openPicker({ targetId: tab.id })}>
-                <Ionicons name="add-circle-outline" size={16} color={colors.accent} />
-                <Text style={s.tabBarBtnText}>Добавить чаты</Text>
-              </Pressable>
-            </View>
-          );
-        })()}
 
       {error && (
         <Pressable onPress={load} style={s.errRow}>
@@ -999,15 +999,31 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             );
           }}
           ListEmptyComponent={
-            <Text style={s.empty}>
-              {activeTab && !(tabs.find((t) => t.id === activeTab)?.ids.length)
-                ? "Вкладка пуста. Нажми «Добавить чаты» сверху или долгий тап по чату → «Во вкладку…»."
-                : favsList.length > 0
-                ? "Все чаты в избранном."
-                : filter === "archived"
-                ? "Архив пуст. Свайпни карточку влево — сессия уйдёт сюда."
-                : "Сессий пока нет. Нажми «+» вверху, чтобы создать.\n\nСессии, созданные в TUI на ноуте, тоже появятся здесь после обновления."}
-            </Text>
+            activeTab && !(tabs.find((t) => t.id === activeTab)?.ids.length) ? (
+              <View style={s.emptyBox}>
+                <Ionicons name="albums-outline" size={34} color={colors.textDim} />
+                <Text style={[s.empty, s.emptyInBox]}>Во вкладке пока нет чатов</Text>
+                <Pressable
+                  style={s.emptyAddBtn}
+                  onPress={() => {
+                    const tab = tabs.find((t) => t.id === activeTab);
+                    if (tab) openPicker({ targetId: tab.id });
+                  }}
+                >
+                  <Ionicons name="add" size={19} color="#fff" />
+                  <Text style={s.emptyAddBtnText}>Добавить чаты</Text>
+                </Pressable>
+                <Text style={s.emptyHint}>Или долгий тап по чату → «Во вкладку…»</Text>
+              </View>
+            ) : (
+              <Text style={s.empty}>
+                {favsList.length > 0
+                  ? "Все чаты в избранном."
+                  : filter === "archived"
+                  ? "Архив пуст. Свайпни карточку влево — сессия уйдёт сюда."
+                  : "Сессий пока нет. Нажми «+» вверху, чтобы создать.\n\nСессии, созданные в TUI на ноуте, тоже появятся здесь после обновления."}
+              </Text>
+            )
           }
         />
         </View>
@@ -1546,9 +1562,30 @@ const s = StyleSheet.create({
     maxWidth: 180,
   },
   tabChipOn: { backgroundColor: colors.accent, borderColor: colors.accent },
+  // вкладка-«пилюля»: имя + счётчик, у активной справа сегмент «＋» (добавить чаты)
+  tabChipSplit: {
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    maxWidth: 260,
+    overflow: "hidden",
+  },
+  tabChipMain: { paddingHorizontal: spacing.m, paddingVertical: 7, flexShrink: 1 },
+  tabChipAdd: {
+    alignSelf: "stretch",
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    minWidth: 44,
+    backgroundColor: "rgba(255,255,255,0.22)",
+    borderLeftWidth: 1,
+    borderLeftColor: "rgba(255,255,255,0.3)",
+  },
   tabAdd: { paddingHorizontal: 10 },
   tabText: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "600" },
   tabTextOn: { color: "#fff", fontWeight: "700" },
+  tabCount: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "500" },
+  tabCountOn: { color: "rgba(255,255,255,0.75)" },
   draftLine: { color: colors.text, fontSize: fontSize.s, marginTop: spacing.xs },
   draftLabel: { color: colors.danger, fontWeight: "700" },
   filterRow: {
@@ -1658,28 +1695,20 @@ const s = StyleSheet.create({
   menuRowIcon: { flexDirection: "row", alignItems: "center", gap: 10 },
   menuRowText: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
 
-  // — вкладки: панель активной вкладки, быстрое меню, окно «Добавить чаты» —
-  tabBar: {
+  emptyBox: { alignItems: "center", marginTop: spacing.xl * 2, marginHorizontal: spacing.xl },
+  emptyInBox: { marginTop: spacing.m, marginHorizontal: 0, marginBottom: 0 },
+  emptyAddBtn: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    marginHorizontal: spacing.l,
-    marginBottom: spacing.s,
-    gap: spacing.s,
+    gap: 6,
+    backgroundColor: colors.accent,
+    borderRadius: 12,
+    paddingHorizontal: spacing.l,
+    paddingVertical: 12,
+    marginTop: spacing.l,
   },
-  tabBarInfo: { color: colors.textDim, fontSize: fontSize.s, flex: 1 },
-  tabBarBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 6,
-  },
-  tabBarBtnText: { color: colors.accent, fontSize: fontSize.s, fontWeight: "600" },
+  emptyAddBtnText: { color: "#fff", fontSize: fontSize.m, fontWeight: "600" },
+  emptyHint: { color: colors.textDim, fontSize: fontSize.s, marginTop: spacing.m, textAlign: "center" },
 
   quickCard: {
     backgroundColor: colors.bg,
