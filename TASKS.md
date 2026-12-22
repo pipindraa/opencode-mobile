@@ -1255,8 +1255,8 @@ Set), порядок массива = порядок секции; AsyncStorage 
 - [x] tsc 0 ошибок
 - [x] Сборка 10715, `1.7.15`, APK 72 116 829 байт, sha256 `07c690cc2629a21d4ea20dabe41bdda807f49a520b3ba10aa6abda4cf7ea2b4e`
 - [x] Эмулятор: сегмент «＋» / пустой бокс / трейлинг «＋» / регрессия — **VERDICT: PASS**
-- [ ] Коммит в origin/master (без build.gradle)
-- [ ] Релиз v1.7.15 на GitHub (Latest) + APK `app-release-1.7.15.apk` (72 116 829 байт)
+- [x] Коммит в origin/master (без build.gradle) — `8ca72eb`
+- [x] Релиз v1.7.15 на GitHub (Latest, id 493416179) + APK `app-release-1.7.15.apk` (72 116 829 байт) (72 116 829 байт)
 - [ ] Владелец: «Проверить обновления» → 1.7.15
 
 ## Бэклог (по решениям владельца)
