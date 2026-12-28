@@ -117,6 +117,9 @@ interface TabPicker {
   status: { text: string; ok: boolean } | null;
 }
 
+/** максимальная длина названия вкладки */
+const MAX_TAB_NAME = 16;
+
 /** начало черновика одной строкой — для превью в списке */
 function draftPreview(text: string): string {
   const oneLine = text.replace(/\s+/g, " ").trim();
@@ -339,6 +342,12 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
   // редактирование вкладки (долгий тап по вкладке): переименовать/удалить/добавить чаты
   const [tabEditing, setTabEditing] = useState<ChatTab | null>(null);
   const [tabEditName, setTabEditName] = useState("");
+  const [tabPosition, setTabPosition] = useState(0);
+  const editTab = (tab: ChatTab) => {
+    setTabPosition(tabs.indexOf(tab));
+    setTabEditName(tab.name);
+    setTabEditing(tab);
+  };
   // быстрое меню «Добавить во вкладку» из меню чата (как «Добавить в плейлист» в плеере):
   // список вкладок с галочками, тап сразу добавляет/убирает, меню остаётся открытым
   const [quickFor, setQuickFor] = useState<SessionItem | null>(null);
@@ -430,15 +439,24 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
     saveTabs(next);
   };
 
-  const renameTab = () => {
+  // Имя и позиция — один черновик. «Отмена» не меняет порядок.
+  const saveTabEdit = () => {
     if (!tabEditing) return;
+    const from = tabs.findIndex((t) => t.id === tabEditing.id);
     const name = tabEditName.trim();
-    if (!name) return;
+    if (from < 0 || !name) return;
+    if (name !== tabEditing.name && name.length > MAX_TAB_NAME) {
+      Alert.alert("Слишком длинное название", `Оставь не больше ${MAX_TAB_NAME} символов.`);
+      return;
+    }
     if (tabNameTaken(name, tabEditing.id)) {
       Alert.alert("Такая вкладка уже есть", "Придумай другое название.");
       return;
     }
-    saveTabs(tabs.map((t) => (t.id === tabEditing.id ? { ...t, name } : t)));
+    const next = [...tabs];
+    const [moved] = next.splice(from, 1);
+    next.splice(tabPosition, 0, { ...moved, name });
+    saveTabs(next);
     setTabEditing(null);
   };
 
@@ -480,6 +498,10 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
     if (!quickFor) return;
     const name = quickNewName.trim();
     if (!name) return;
+    if (name.length > MAX_TAB_NAME) {
+      setQuickStatus({ text: `Название — не больше ${MAX_TAB_NAME} символов`, ok: false });
+      return;
+    }
     if (tabNameTaken(name)) {
       setQuickStatus({ text: `Вкладка «${name}» уже есть`, ok: false });
       return;
@@ -541,6 +563,10 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
     if (!picker) return;
     const name = picker.newName.trim();
     if (!name) return;
+    if (name.length > MAX_TAB_NAME) {
+      setPicker({ ...picker, status: { text: `Название — не больше ${MAX_TAB_NAME} символов`, ok: false } });
+      return;
+    }
     if (tabNameTaken(name)) {
       setPicker({ ...picker, status: { text: `Вкладка «${name}» уже есть`, ok: false } });
       return;
@@ -826,25 +852,20 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
               <Pressable
                 style={s.tabChipMain}
                 onPress={() => setActiveTab(t.id)}
-                onLongPress={() => {
-                  setTabEditName(t.name);
-                  setTabEditing(t);
-                }}
+                onLongPress={() => editTab(t)}
+                accessibilityLabel={`${t.name}, ${t.ids.length} ${pluralChats(t.ids.length)}`}
+                accessibilityHint="Удерживайте для изменения названия и порядка"
               >
-                <Text style={[s.tabText, on && s.tabTextOn]} numberOfLines={1}>
-                  {t.name}
-                  <Text style={[s.tabCount, on && s.tabCountOn]}> · {t.ids.length}</Text>
-                </Text>
+                <Text style={[s.tabText, on && s.tabTextOn, { flexShrink: 1 }]} numberOfLines={1}>{t.name}</Text>
+                <Text style={[s.tabCount, on && s.tabCountOn]}> · {t.ids.length}</Text>
               </Pressable>
               {on && (
                 <Pressable
                   style={s.tabChipAdd}
                   hitSlop={6}
                   onPress={() => openPicker({ targetId: t.id })}
-                  onLongPress={() => {
-                    setTabEditName(t.name);
-                    setTabEditing(t);
-                  }}
+                  onLongPress={() => editTab(t)}
+                  accessibilityLabel={`Добавить чаты во вкладку «${t.name}»`}
                 >
                   <Ionicons name="add" size={17} color="#fff" />
                 </Pressable>
@@ -1159,6 +1180,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
       <Modal visible={tabEditing !== null} transparent animationType="slide" onRequestClose={() => setTabEditing(null)}>
         <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <View style={s.modal}>
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
             <Text style={[s.title, { flex: 0, marginBottom: spacing.s }]}>Вкладка</Text>
             {tabEditing && (
               <Text style={[s.cardDir, { marginBottom: spacing.s }]}>
@@ -1167,13 +1189,30 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             )}
             <TextInput
               style={[s.newInput, { fontSize: fontSize.m, paddingVertical: 10 }]}
+              maxLength={MAX_TAB_NAME}
               value={tabEditName}
               onChangeText={setTabEditName}
               placeholder="название вкладки"
               placeholderTextColor={colors.textDim}
               autoCapitalize="sentences"
             />
-            <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={renameTab} disabled={!tabEditName.trim()}>
+            <Text style={s.cardDir}>Название: {tabEditName.length}/{MAX_TAB_NAME}</Text>
+            {tabs.length > 1 && (
+              <View style={s.moveRow}>
+                <Pressable style={[s.moveBtn, tabPosition === 0 && s.moveBtnOff]}
+                  disabled={tabPosition === 0} onPress={() => setTabPosition(tabPosition - 1)}>
+                  <Ionicons name="arrow-back" size={18} color={colors.text} />
+                  <Text style={s.moveBtnText}>Влево</Text>
+                </Pressable>
+                <Text style={s.moveBtnText} accessibilityLiveRegion="polite">{tabPosition + 1} из {tabs.length}</Text>
+                <Pressable style={[s.moveBtn, tabPosition === tabs.length - 1 && s.moveBtnOff]}
+                  disabled={tabPosition === tabs.length - 1} onPress={() => setTabPosition(tabPosition + 1)}>
+                  <Text style={s.moveBtnText}>Вправо</Text>
+                  <Ionicons name="arrow-forward" size={18} color={colors.text} />
+                </Pressable>
+              </View>
+            )}
+            <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={saveTabEdit} disabled={!tabEditName.trim()}>
               <Text style={s.btnText}>Сохранить</Text>
             </Pressable>
             <Pressable
@@ -1191,6 +1230,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             <Pressable style={[s.btn, s.btnGhost]} onPress={() => setTabEditing(null)}>
               <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
             </Pressable>
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -1240,6 +1280,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                 <View style={s.newRow}>
                   <TextInput
                     style={[s.newInput, { flex: 1 }]}
+                    maxLength={MAX_TAB_NAME}
                     value={quickNewName}
                     onChangeText={setQuickNewName}
                     placeholder="Название вкладки"
@@ -1260,11 +1301,11 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                 <Pressable
                   hitSlop={10}
                   onPress={() => {
-                    setQuickNew(true);
+                    setQuickNew(!quickNew);
                     setQuickStatus(null);
                   }}
                 >
-                  <Text style={s.textBtnText}>＋ Новая вкладка</Text>
+                  <Text style={s.textBtnText}>{quickNew ? "Скрыть поле" : "＋ Новая вкладка"}</Text>
                 </Pressable>
                 <Pressable
                   hitSlop={10}
@@ -1388,10 +1429,21 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                         )}
                       </View>
 
+                      {!picker.showNew && (
+                        <Pressable
+                          style={s.pickNewLink}
+                          onPress={() => setPicker({ ...picker, showNew: true, targetOpen: false, newName: "", status: null })}
+                        >
+                          <Ionicons name="add-circle-outline" size={18} color={colors.accent} />
+                          <Text style={s.pickNewLinkText}>Создать новую вкладку</Text>
+                        </Pressable>
+                      )}
                       {picker.showNew && (
                         <View style={s.newRow}>
                           <TextInput
                             style={[s.newInput, { flex: 1 }]}
+                            maxLength={MAX_TAB_NAME}
+                            onSubmitEditing={pickerCreateTab}
                             value={picker.newName}
                             onChangeText={(v) => setPicker({ ...picker, newName: v })}
                             placeholder="Название новой вкладки"
@@ -1484,13 +1536,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                   )}
 
                   <View style={s.pickActions}>
-                    <Pressable
-                      style={[s.secondaryBtn, { alignSelf: "flex-start" }]}
-                      onPress={() => setPicker({ ...picker, showNew: true, targetOpen: false })}
-                    >
-                      <Text style={s.secondaryBtnText}>＋ Новая вкладка</Text>
-                    </Pressable>
-                    <View style={{ flexDirection: "row", gap: spacing.s, marginTop: spacing.s }}>
+                    <View style={{ flexDirection: "row", gap: spacing.s, marginTop: spacing.xs }}>
                       <Pressable style={[s.secondaryBtn, { flex: 1 }]} onPress={closePicker}>
                         <Text style={s.secondaryBtnText}>Отмена</Text>
                       </Pressable>
@@ -1568,10 +1614,12 @@ const s = StyleSheet.create({
     paddingVertical: 0,
     flexDirection: "row",
     alignItems: "center",
-    maxWidth: 260,
     overflow: "hidden",
   },
-  tabChipMain: { paddingHorizontal: spacing.m, paddingVertical: 7, flexShrink: 1 },
+  tabChipMain: {
+    flexDirection: "row", alignItems: "center", maxWidth: 144,
+    paddingHorizontal: spacing.m, paddingVertical: 7, flexShrink: 1,
+  },
   tabChipAdd: {
     alignSelf: "stretch",
     justifyContent: "center",
@@ -1673,6 +1721,20 @@ const s = StyleSheet.create({
   btnRow: { marginTop: spacing.l },
   btnText: { color: "#fff", fontSize: fontSize.l, fontWeight: "600" },
   btnGhost: { backgroundColor: colors.surface2, marginTop: spacing.m },
+  moveRow: { flexDirection: "row", alignItems: "center", gap: spacing.s, marginTop: spacing.m },
+  moveBtn: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: colors.surface2,
+    borderRadius: 12,
+    paddingVertical: 12,
+  },
+  moveBtnOff: { opacity: 0.4 },
+  moveBtnText: { color: "#fff", fontSize: fontSize.m, fontWeight: "600" },
   overlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.6)",
@@ -1809,6 +1871,11 @@ const s = StyleSheet.create({
     marginBottom: spacing.s,
   },
   pickSearchInput: { flex: 1, color: colors.text, fontSize: fontSize.s, paddingVertical: 8 },
+  pickNewLink: {
+    flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start",
+    minHeight: 44, paddingHorizontal: spacing.xs, marginBottom: spacing.s,
+  },
+  pickNewLinkText: { color: colors.accent, fontSize: fontSize.s, fontWeight: "600" },
   newRow: {
     flexDirection: "row",
     gap: spacing.s,
