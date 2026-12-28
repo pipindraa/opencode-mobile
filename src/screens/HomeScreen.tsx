@@ -20,6 +20,7 @@ import {
 import { OpenCodeApi } from "../api";
 import { AsyncStorage, ChatTab } from "../store";
 import ReorderList from "../components/ReorderList";
+import ChatTabs from "../components/ChatTabs";
 import { colors, spacing, fontSize } from "../theme";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -254,7 +255,7 @@ function SessionRow({
   const swipeApi = useRef<{ open: () => boolean; close: () => void } | null>(null);
   const card = (
     <Pressable
-      style={[s.card, { flexDirection: "row", alignItems: "center" }]}
+      style={({ pressed }) => [s.card, { flexDirection: "row", alignItems: "center" }, pressed && { backgroundColor: colors.surface2 }]}
       onPress={() => {
         // открыт свайп — первый тап закрывает его, не уводит в чат
         if (swipeApi.current?.open()) {
@@ -284,10 +285,7 @@ function SessionRow({
       {status}
       <View style={{ flex: 1 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.xs }}>
-          <Text style={[s.cardTitle, { flex: 1 }]} numberOfLines={1}>
-            {title}
-          </Text>
-          <Text style={s.timeTxt} numberOfLines={1}>{whenLabel(lastTs(it))}</Text>
+          <Text style={[s.cardTitle, { flex: 1 }]} numberOfLines={2}>{title}</Text>
         </View>
         {draft && draft.trim() ? (
           <Text style={s.draftLine} numberOfLines={1}>
@@ -295,12 +293,13 @@ function SessionRow({
             {draftPreview(draft)}
           </Text>
         ) : null}
-        <Text style={s.cardDir} numberOfLines={1}>
-          {it.directory || "(нет пути)"}
-        </Text>
+        <View style={s.meta}>
+          <Text style={[s.cardDir, { flex: 1 }]} ellipsizeMode="middle" numberOfLines={1}>{it.directory || "Без папки"}</Text>
+          <Text style={s.timeTxt}>{whenLabel(lastTs(it))}</Text>
+        </View>
       </View>
-      <Pressable hitSlop={10} style={{ paddingLeft: spacing.m }} onPress={onFav}>
-        <Ionicons name={isFav ? "star" : "star-outline"} size={22} color={isFav ? "#f5b73e" : colors.textDim} />
+      <Pressable accessibilityLabel={isFav ? "Убрать из избранного" : "В избранное"} style={s.star} onPress={onFav}>
+        <Ionicons name={isFav ? "star" : "star-outline"} size={19} color={isFav ? colors.warn : colors.textDim} />
       </Pressable>
     </Pressable>
   );
@@ -342,9 +341,9 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
   // редактирование вкладки (долгий тап по вкладке): переименовать/удалить/добавить чаты
   const [tabEditing, setTabEditing] = useState<ChatTab | null>(null);
   const [tabEditName, setTabEditName] = useState("");
-  const [tabPosition, setTabPosition] = useState(0);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const editTab = (tab: ChatTab) => {
-    setTabPosition(tabs.indexOf(tab));
+
     setTabEditName(tab.name);
     setTabEditing(tab);
   };
@@ -439,7 +438,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
     saveTabs(next);
   };
 
-  // Имя и позиция — один черновик. «Отмена» не меняет порядок.
+
   const saveTabEdit = () => {
     if (!tabEditing) return;
     const from = tabs.findIndex((t) => t.id === tabEditing.id);
@@ -453,10 +452,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
       Alert.alert("Такая вкладка уже есть", "Придумай другое название.");
       return;
     }
-    const next = [...tabs];
-    const [moved] = next.splice(from, 1);
-    next.splice(tabPosition, 0, { ...moved, name });
-    saveTabs(next);
+    saveTabs(tabs.map(t => t.id === tabEditing.id ? { ...t, name } : t));
     setTabEditing(null);
   };
 
@@ -798,16 +794,18 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
       if (h > 0) scrollInfo.current.height = h;
     });
   };
+  const filters: [Filter, string][] = [["all", "Все чаты"], ["active", "Активные"], ["closed", "Закрытые"], ["archived", "Архив"]];
+  const filterLabel = filters.find(([key]) => key === filter)?.[1];
 
   return (
     <View style={s.wrap}>
       <View style={s.header}>
-        <Text style={s.title}>Сессии OpenCode</Text>
+        <Text style={s.heading}>Чаты</Text>
         <View style={s.headerBtns}>
           {conn === false && (
             <View style={[s.badge, { borderColor: colors.danger }]}>
               <Ionicons name="cloud-offline-outline" size={14} color={colors.danger} />
-              <Text style={[s.badgeText, { color: colors.danger }]}>нет связи</Text>
+
             </View>
           )}
           {activeCount > 0 && (
@@ -817,98 +815,29 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             </View>
           )}
           {onOpenStats && (
-            <Pressable style={s.iconBtn} onPress={onOpenStats}>
+            <Pressable accessibilityLabel="Расходы" style={s.iconBtn} onPress={onOpenStats}>
               <Ionicons name="stats-chart-outline" size={20} color={colors.text} />
             </Pressable>
           )}
-          <Pressable style={s.iconBtn} onPress={openRustDesk}>
+          <Pressable accessibilityLabel="RustDesk" style={s.iconBtn} onPress={openRustDesk}>
             <Ionicons name="desktop-outline" size={22} color={colors.text} />
           </Pressable>
-          <Pressable style={s.iconBtn} onPress={openCreate}>
-            <Ionicons name="add" size={24} color={colors.text} />
-          </Pressable>
+
           {onSettings && (
-            <Pressable style={s.iconBtn} onPress={onSettings}>
+            <Pressable accessibilityLabel="Настройки" style={s.iconBtn} onPress={onSettings}>
               <Ionicons name="settings-outline" size={22} color={colors.text} />
             </Pressable>
           )}
         </View>
       </View>
 
-      {/* вкладки чатов: «Все» + пользовательские (долгий тап — переименовать/удалить) + «+» */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={s.tabsScroll}
-        contentContainerStyle={s.tabsRow}
-      >
-        <Pressable style={[s.tabChip, activeTab === null && s.tabChipOn]} onPress={() => setActiveTab(null)}>
-          <Text style={[s.tabText, activeTab === null && s.tabTextOn]}>Все</Text>
-        </Pressable>
-        {tabs.map((t) => {
-          const on = activeTab === t.id;
-          return (
-            <View key={t.id} style={[s.tabChip, s.tabChipSplit, on && s.tabChipOn]}>
-              <Pressable
-                style={s.tabChipMain}
-                onPress={() => setActiveTab(t.id)}
-                onLongPress={() => editTab(t)}
-                accessibilityLabel={`${t.name}, ${t.ids.length} ${pluralChats(t.ids.length)}`}
-                accessibilityHint="Удерживайте для изменения названия и порядка"
-              >
-                <Text style={[s.tabText, on && s.tabTextOn, { flexShrink: 1 }]} numberOfLines={1}>{t.name}</Text>
-                <Text style={[s.tabCount, on && s.tabCountOn]}> · {t.ids.length}</Text>
-              </Pressable>
-              {on && (
-                <Pressable
-                  style={s.tabChipAdd}
-                  hitSlop={6}
-                  onPress={() => openPicker({ targetId: t.id })}
-                  onLongPress={() => editTab(t)}
-                  accessibilityLabel={`Добавить чаты во вкладку «${t.name}»`}
-                >
-                  <Ionicons name="add" size={17} color="#fff" />
-                </Pressable>
-              )}
-            </View>
-          );
-        })}
-        <Pressable style={[s.tabChip, s.tabAdd]} onPress={() => openPicker({ newTab: true })}>
-          <Ionicons name="add" size={18} color={colors.textDim} />
-        </Pressable>
-      </ScrollView>
-
-      {error && (
-        <Pressable onPress={load} style={s.errRow}>
-          <Ionicons name="alert-circle-outline" size={15} color={colors.danger} />
-          <Text style={s.err}>{error} (нажми — повторит)</Text>
-        </Pressable>
-      )}
-
-      {/* фильтр: Все / Активные / Закрытые / Архив */}
-      <View style={s.filterRow}>
-        {(
-          [
-            ["all", "Все"],
-            ["active", "Активные"],
-            ["closed", "Закрытые"],
-            ["archived", "Архив"],
-          ] as [Filter, string][]
-        ).map(([f, label]) => (
-          <Pressable key={f} style={[s.filterChip, filter === f && s.filterChipOn]} onPress={() => setFilter(f)}>
-            <Text style={[s.filterText, filter === f && s.filterTextOn]}>{label}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      {/* поиск по названию и папке сессии */}
       <View style={s.searchWrap}>
-        <Ionicons name="search-outline" size={16} color={colors.textDim} />
+        <Ionicons name="search-outline" size={19} color={colors.textDim} />
         <TextInput
           style={s.searchInput}
           value={q}
           onChangeText={setQ}
-          placeholder="Поиск по сессиям…"
+          placeholder="Чат или папка"
           placeholderTextColor={colors.textDim}
           autoCapitalize="none"
           autoCorrect={false}
@@ -918,14 +847,40 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
             <Ionicons name="close" size={15} color={colors.textDim} />
           </Pressable>
         )}
+        <Pressable accessibilityLabel="Фильтр чатов" style={s.filterBtn} onPress={() => setFiltersOpen(true)}>
+          {filter !== "all" && <Text style={s.filterLabel}>{filterLabel}</Text>}
+          <Ionicons name="options-outline" size={21} color={filter === "all" ? colors.textDim : colors.accent} />
+        </Pressable>
       </View>
+      <ChatTabs tabs={tabs} active={activeTab} select={setActiveTab} save={saveTabs} edit={editTab}
+        add={id => openPicker(id ? { targetId: id } : { newTab: true })} />
+      <Modal visible={filtersOpen} transparent animationType="fade" onRequestClose={() => setFiltersOpen(false)}>
+        <Pressable style={s.overlay} onPress={() => setFiltersOpen(false)}>
+          <View style={s.modal}>
+            <Text style={s.title}>Показать</Text>
+            {filters.map(([key, label]) => (
+              <Pressable key={key} style={[s.menuRow, s.meta]} onPress={() => { setFilter(key); setFiltersOpen(false); }}>
+                <Text style={[s.menuRowText, { flex: 1 }]}>{label}</Text>
+                {filter === key && <Ionicons name="checkmark" color={colors.accent} size={22} />}
+              </Pressable>
+            ))}
+          </View>
+        </Pressable>
+      </Modal>
+
+      {error && (
+        <Pressable onPress={load} style={s.errRow}>
+          <Ionicons name="alert-circle-outline" size={15} color={colors.danger} />
+          <Text style={s.err}>{error} (нажми — повторит)</Text>
+        </Pressable>
+      )}
+
 
       {loading && sessions.length === 0 ? (
         <ActivityIndicator color={colors.accent} style={{ marginTop: spacing.xl }} />
       ) : (
         <View ref={listWrapRef} style={{ flex: 1 }}>
-        // ОДИН скроллер (FlatList): избранное — в шапке. Вложенные скроллы
-        // (ScrollView + FlatList) ломают жесты и виртуализацию.
+
         <FlatList
           ref={listRef}
           data={(() => {
@@ -954,20 +909,19 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.accent} />
           }
-          contentContainerStyle={{ paddingBottom: spacing.xl }}
-          ItemSeparatorComponent={() => <View style={{ height: spacing.s }} />}
+          contentContainerStyle={{ paddingBottom: 92 }}
           ListHeaderComponent={
             favsList.length > 0 ? (
               <View>
                 <View style={s.favHdrRow}>
-                  <Ionicons name="star" size={13} color="#f5b73e" />
+
                   <Text style={s.dayHdr}>Избранное</Text>
                 </View>
                 <ReorderList
                   items={favsList}
                   keyOf={(it) => it.id}
                   onReorder={(its) => onFavsReorder(its.map((i) => i.id))}
-                  gap={spacing.s}
+                  gap={0}
                   getScrollInfo={() => scrollInfo.current}
                   onDragChange={(d) => {
                     if (d) measureListTop();
@@ -1038,17 +992,18 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
               </View>
             ) : (
               <Text style={s.empty}>
-                {favsList.length > 0
-                  ? "Все чаты в избранном."
-                  : filter === "archived"
-                  ? "Архив пуст. Свайпни карточку влево — сессия уйдёт сюда."
-                  : "Сессий пока нет. Нажми «+» вверху, чтобы создать.\n\nСессии, созданные в TUI на ноуте, тоже появятся здесь после обновления."}
+                {favsList.length ? "" : q.trim() ? "Ничего не найдено" : filter === "archived" ? "Архив пуст" :
+                  filter !== "all" || activeTab ? "Нет подходящих чатов" : "Нажми на карандаш, чтобы начать чат"}
               </Text>
             )
           }
         />
         </View>
       )}
+      <Pressable accessibilityRole="button" accessibilityLabel="Новый чат" onPress={openCreate}
+        style={({ pressed }) => [s.compose, pressed && { backgroundColor: colors.accent }]}>
+        <Ionicons name="create-outline" size={26} color="#fff" />
+      </Pressable>
 
       {/* меню карточки: долгий тап (переименовать / архив / удалить) */}
       <Modal visible={menuFor !== null} transparent animationType="fade" onRequestClose={() => setMenuFor(null)}>
@@ -1143,10 +1098,10 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
         </KeyboardAvoidingView>
       </Modal>
 
-      <Modal visible={creating} transparent animationType="slide">
+      <Modal visible={creating} transparent animationType="slide" onRequestClose={() => setCreating(false)}>
         <View style={s.overlay}>
           <View style={s.modal}>
-            <Text style={s.title}>Новая сессия в папке…</Text>
+            <Text style={s.title}>Выбери папку для чата</Text>
             {projectsLoading ? (
               <ActivityIndicator color={colors.accent} />
             ) : (
@@ -1164,9 +1119,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                   )}
                   ListEmptyComponent={<Text style={s.empty}>Проектов не найдено — создай их в TUI</Text>}
                 />
-                <Text style={s.cardDir}>
-                  Список папок берётся из проектов, открытых в OpenCode на ноуте.
-                </Text>
+
               </>
             )}
             <Pressable style={[s.btn, s.btnRow]} onPress={() => setCreating(false)}>
@@ -1197,35 +1150,21 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
               autoCapitalize="sentences"
             />
             <Text style={s.cardDir}>Название: {tabEditName.length}/{MAX_TAB_NAME}</Text>
-            {tabs.length > 1 && (
-              <View style={s.moveRow}>
-                <Pressable style={[s.moveBtn, tabPosition === 0 && s.moveBtnOff]}
-                  disabled={tabPosition === 0} onPress={() => setTabPosition(tabPosition - 1)}>
-                  <Ionicons name="arrow-back" size={18} color={colors.text} />
-                  <Text style={s.moveBtnText}>Влево</Text>
-                </Pressable>
-                <Text style={s.moveBtnText} accessibilityLiveRegion="polite">{tabPosition + 1} из {tabs.length}</Text>
-                <Pressable style={[s.moveBtn, tabPosition === tabs.length - 1 && s.moveBtnOff]}
-                  disabled={tabPosition === tabs.length - 1} onPress={() => setTabPosition(tabPosition + 1)}>
-                  <Text style={s.moveBtnText}>Вправо</Text>
-                  <Ionicons name="arrow-forward" size={18} color={colors.text} />
-                </Pressable>
-              </View>
-            )}
+
             <Pressable style={[s.btn, { marginTop: spacing.m }]} onPress={saveTabEdit} disabled={!tabEditName.trim()}>
               <Text style={s.btnText}>Сохранить</Text>
             </Pressable>
             <Pressable
-              style={[s.btn, { marginTop: spacing.m, backgroundColor: colors.accentDark }]}
+              style={[s.btn, s.btnGhost]}
               onPress={() => tabEditing && openPicker({ targetId: tabEditing.id })}
             >
-              <Text style={s.btnText}>＋ Добавить чаты…</Text>
+              <Text style={s.btnText}>Добавить чаты</Text>
             </Pressable>
             <Pressable
-              style={[s.btn, { marginTop: spacing.m, backgroundColor: colors.danger }]}
+              style={[s.btn, { backgroundColor: "transparent" }]}
               onPress={() => tabEditing && deleteTab(tabEditing)}
             >
-              <Text style={s.btnText}>Удалить вкладку</Text>
+              <Text style={[s.btnText, { color: colors.danger }]}>Удалить вкладку</Text>
             </Pressable>
             <Pressable style={[s.btn, s.btnGhost]} onPress={() => setTabEditing(null)}>
               <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
@@ -1339,7 +1278,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                 <View style={[s.modal, s.pickCard]}>
                   <View style={s.sheetHead}>
                     <View style={{ flex: 1 }}>
-                      <Text style={s.eyebrow}>ПОПОЛНЕНИЕ ВКЛАДКИ</Text>
+
                       <Text style={s.sheetTitle}>Добавить чаты</Text>
                     </View>
                     <Pressable style={s.sheetClose} hitSlop={10} onPress={closePicker}>
@@ -1347,13 +1286,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                     </Pressable>
                   </View>
                   <ScrollView style={s.pickBody} keyboardShouldPersistTaps="handled">
-                  <Text style={s.sheetText}>
-                    {targetTab
-                      ? `Отметь чаты, которые попадут во вкладку «${targetTab.name}».`
-                      : "Вкладок пока нет — создай первую, затем отметь чаты."}
-                  </Text>
 
-                  <Text style={s.fieldLabel}>Куда</Text>
                   <Pressable
                     style={[s.targetBtn, picker.targetOpen && { borderColor: colors.accent }]}
                     onPress={() => setPicker({ ...picker, targetOpen: !picker.targetOpen })}
@@ -1369,7 +1302,7 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
                       </Text>
                       <Text style={s.targetMeta} numberOfLines={1}>
                         {targetTab
-                          ? `${targetTab.ids.length} ${pluralChats(targetTab.ids.length)} · без копий`
+                          ? `${targetTab.ids.length} ${pluralChats(targetTab.ids.length)}`
                           : "Создай вкладку ниже"}
                       </Text>
                     </View>
@@ -1565,16 +1498,13 @@ export default function HomeScreen({ api, conn, onOpen, onSettings, onOpenStats,
 }
 
 const s = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.bg, paddingTop: spacing.xl },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.l,
-    marginBottom: spacing.m,
-  },
-  title: { color: colors.text, fontSize: fontSize.xl, fontWeight: "700", flex: 1 },
-  headerBtns: { flexDirection: "row", alignItems: "center", gap: spacing.s },
+  wrap: { flex: 1, backgroundColor: colors.bg },
+  header: { flexDirection: "row", alignItems: "center", paddingLeft: 16, paddingRight: 6, minHeight: 60 },
+  heading: { flex: 1, color: colors.text, fontSize: 24, fontWeight: "700" },
+  title: { color: colors.text, fontSize: 20, fontWeight: "600", marginBottom: 14 },
+  headerBtns: { flexDirection: "row", alignItems: "center" },
+  compose: { position: "absolute", right: 18, bottom: 16, width: 56, height: 56, borderRadius: 28,
+    backgroundColor: colors.accentDark, elevation: 5, alignItems: "center", justifyContent: "center" },
   badge: {
     flexDirection: "row",
     alignItems: "center",
@@ -1587,82 +1517,25 @@ const s = StyleSheet.create({
   },
   badgeText: { fontSize: fontSize.s, fontWeight: "700" },
   iconBtn: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
+
     width: 44,
     height: 44,
     alignItems: "center",
     justifyContent: "center",
   },
-  tabsScroll: { flexGrow: 0, flexShrink: 0 },
-  tabsRow: { gap: spacing.xs, paddingHorizontal: spacing.l, paddingBottom: spacing.s, alignItems: "center" },
-  tabChip: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 16,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 7,
-    maxWidth: 180,
-  },
-  tabChipOn: { backgroundColor: colors.accent, borderColor: colors.accent },
-  // вкладка-«пилюля»: имя + счётчик, у активной справа сегмент «＋» (добавить чаты)
-  tabChipSplit: {
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    overflow: "hidden",
-  },
-  tabChipMain: {
-    flexDirection: "row", alignItems: "center", maxWidth: 144,
-    paddingHorizontal: spacing.m, paddingVertical: 7, flexShrink: 1,
-  },
-  tabChipAdd: {
-    alignSelf: "stretch",
-    justifyContent: "center",
-    paddingHorizontal: 12,
-    minWidth: 44,
-    backgroundColor: "rgba(255,255,255,0.22)",
-    borderLeftWidth: 1,
-    borderLeftColor: "rgba(255,255,255,0.3)",
-  },
-  tabAdd: { paddingHorizontal: 10 },
-  tabText: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "600" },
-  tabTextOn: { color: "#fff", fontWeight: "700" },
-  tabCount: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "500" },
-  tabCountOn: { color: "rgba(255,255,255,0.75)" },
+
   draftLine: { color: colors.text, fontSize: fontSize.s, marginTop: spacing.xs },
   draftLabel: { color: colors.danger, fontWeight: "700" },
-  filterRow: {
-    flexDirection: "row",
-    gap: spacing.xs,
-    paddingHorizontal: spacing.l,
-    marginBottom: spacing.s,
-  },
-  filterChip: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 7,
-  },
-  filterChipOn: { backgroundColor: colors.accent, borderColor: colors.accent },
-  filterText: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "600" },
-  filterTextOn: { color: "#fff", fontWeight: "700" },
+  filterBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, minWidth: 44, minHeight: 44 },
+  filterLabel: { fontSize: 13, color: colors.text },
   searchWrap: {
     flexDirection: "row",
     alignItems: "center",
     marginHorizontal: spacing.l,
-    marginBottom: spacing.m,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: spacing.m,
+    marginBottom: 4,
+    backgroundColor: colors.surface2,
+    borderRadius: 14,
+    paddingLeft: 14, paddingRight: 4,
     gap: spacing.s,
   },
   searchInput: {
@@ -1677,28 +1550,15 @@ const s = StyleSheet.create({
     borderRadius: 5,
     marginRight: spacing.s,
   },
-  card: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: spacing.m,
-    marginHorizontal: spacing.l,
-  },
-  cardTitle: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
-  cardDir: { color: colors.textDim, fontSize: fontSize.s, marginTop: spacing.xs },
-  dayHdr: {
-    color: colors.accent,
-    fontSize: fontSize.s,
-    fontWeight: "700",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    marginHorizontal: spacing.l,
-    marginTop: spacing.m,
-    marginBottom: spacing.xs,
-  },
-  favHdrRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  timeTxt: { color: colors.textDim, fontSize: fontSize.s },
+  card: { backgroundColor: colors.bg, paddingVertical: 14, paddingLeft: 16, paddingRight: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  star: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  meta: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 2 },
+  cardTitle: { color: colors.text, fontSize: 16, lineHeight: 22, fontWeight: "500" },
+  cardDir: { color: colors.textDim, fontSize: 13, marginTop: 4 },
+  dayHdr: { color: colors.textDim, fontSize: 14, fontWeight: "600", marginHorizontal: 16, marginTop: 18, marginBottom: 2 },
+  favHdrRow: { flexDirection: "row", alignItems: "center" },
+  timeTxt: { color: colors.textDim, fontSize: 12, marginTop: 4, fontVariant: ["tabular-nums"] },
   empty: {
     color: colors.textDim,
     fontSize: fontSize.m,
@@ -1721,20 +1581,7 @@ const s = StyleSheet.create({
   btnRow: { marginTop: spacing.l },
   btnText: { color: "#fff", fontSize: fontSize.l, fontWeight: "600" },
   btnGhost: { backgroundColor: colors.surface2, marginTop: spacing.m },
-  moveRow: { flexDirection: "row", alignItems: "center", gap: spacing.s, marginTop: spacing.m },
-  moveBtn: {
-    minHeight: 44,
-    paddingHorizontal: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    backgroundColor: colors.surface2,
-    borderRadius: 12,
-    paddingVertical: 12,
-  },
-  moveBtnOff: { opacity: 0.4 },
-  moveBtnText: { color: "#fff", fontSize: fontSize.m, fontWeight: "600" },
+
   overlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.6)",
@@ -1748,9 +1595,7 @@ const s = StyleSheet.create({
     maxHeight: "85%",
   },
   menuRow: {
-    backgroundColor: colors.surface2,
-    borderRadius: 12,
-    paddingHorizontal: spacing.m,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border,
     paddingVertical: 14,
     marginBottom: spacing.xs,
   },
@@ -1809,8 +1654,7 @@ const s = StyleSheet.create({
   eyebrow: { color: "#9bb5ff", fontSize: 11, fontWeight: "700", letterSpacing: 1.2 },
   sheetTitle: { color: colors.text, fontSize: fontSize.xl, fontWeight: "700", marginTop: 2 },
   sheetClose: { padding: spacing.xs },
-  sheetText: { color: colors.textDim, fontSize: fontSize.s, lineHeight: 19, marginBottom: spacing.m },
-  fieldLabel: { color: colors.textDim, fontSize: fontSize.s, marginBottom: 5 },
+
   targetBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -1909,11 +1753,7 @@ const s = StyleSheet.create({
   pickSummaryText: { color: colors.textDim, fontSize: fontSize.s },
   pickClear: { color: "#7fa8ff", fontSize: fontSize.s, fontWeight: "600" },
   pickList: {
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    backgroundColor: colors.surface,
-    padding: 4,
+
     marginBottom: spacing.s,
   },
   pickRow: {

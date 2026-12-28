@@ -441,7 +441,7 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
     const expanded = expandedModel === k;
     return (
       <View>
-        <View style={[s.card, { flexDirection: "row", alignItems: "center", marginHorizontal: 0, paddingVertical: spacing.s }, activeRow && { borderColor: colors.accent }]}>
+        <View style={[s.card, { flexDirection: "row", alignItems: "center", marginHorizontal: 0, paddingVertical: spacing.s }, activeRow && { backgroundColor: colors.surface2 }]}>
           {handleProps && (
             <View
               {...handleProps}
@@ -1669,11 +1669,8 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
       {...swipe.panHandlers}
     >
       <View style={s.header}>
-        <Pressable style={s.back} onPress={onBack} hitSlop={12}>
-          <View style={s.backRow}>
-            <Ionicons name="chevron-back" size={20} color={colors.accent} />
-            <Text style={{ color: colors.accent, fontSize: fontSize.l }}>Назад</Text>
-          </View>
+        <Pressable style={s.back} onPress={onBack} accessibilityRole="button" accessibilityLabel="Назад">
+          <Ionicons name="arrow-back" size={24} color={colors.text} />
         </Pressable>
         <Text style={s.title} numberOfLines={1}>
           {title}
@@ -1681,8 +1678,8 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
         {busy && (
           <Pressable style={s.stopBtn} onPress={stop}>
             <View style={s.stopRow}>
-              <Ionicons name="stop" size={14} color="#fff" />
-              <Text style={{ color: "#fff", fontWeight: "700" }}>Стоп</Text>
+              <Ionicons name="stop" size={16} color={colors.danger} />
+              <Text style={{ color: colors.danger, fontWeight: "600" }}>Стоп</Text>
             </View>
           </Pressable>
         )}
@@ -1715,18 +1712,16 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
           horizontal
           showsHorizontalScrollIndicator={false}
           style={{ flex: 1, height: chipH }}
-          contentContainerStyle={{ gap: spacing.s }}
+          contentContainerStyle={{ gap: spacing.l, paddingHorizontal: spacing.l }}
         >
           <Pressable style={[s.chip, s.chipModel, { height: chipH }]} onPress={() => { loadModels(); setSheet("model"); }}>
             <View style={s.chipRow}>
-              <Ionicons name="hardware-chip-outline" size={14} color={colors.textDim} />
               <Text style={[s.chipText, { flexShrink: 1 }]} numberOfLines={1}>{modelLabel}</Text>
               <Ionicons name="chevron-down" size={12} color={colors.textDim} />
             </View>
           </Pressable>
           <Pressable style={[s.chip, { height: chipH }]} onPress={() => { loadAgents(); setSheet("agent"); }}>
             <View style={s.chipRow}>
-              <Ionicons name="person-circle-outline" size={14} color={colors.textDim} />
               <Text style={s.chipText} numberOfLines={1}>{agentLabel}</Text>
               <Ionicons name="chevron-down" size={12} color={colors.textDim} />
             </View>
@@ -1771,7 +1766,7 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
         inverted
         keyExtractor={(item) => item.key}
         contentContainerStyle={{ paddingTop: spacing.l, paddingBottom: spacing.s }}
-        ItemSeparatorComponent={() => <View style={{ height: spacing.s }} />}
+        ItemSeparatorComponent={() => <View style={{ height: 22 }} />}
         onScroll={onListScroll}
         scrollEventThrottle={100}
         renderItem={({ item }) => {
@@ -1782,9 +1777,9 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
             <View
               style={{
                 paddingHorizontal: spacing.l,
-                flexDirection: "row",
+                flexDirection: isUser ? "row" : "column",
                 justifyContent: isUser ? "flex-end" : "flex-start",
-                alignItems: "center",
+                alignItems: isUser ? "center" : "flex-start",
                 gap: spacing.xs,
               }}
             >
@@ -1897,14 +1892,24 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
                     ) : null}
                   </View>
                 ) : null}
-                {item.time ? (
+                {isUser && item.time ? (
                   <Text style={[s.bubbleTime, isUser && { color: "rgba(255,255,255,0.65)" }]}>
                     {new Date(item.time).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })},{" "}
                     {new Date(item.time).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
                   </Text>
                 ) : null}
               </Pressable>
-              {!isUser && <BubbleMenuBtn onOpen={() => openMenu(item)} />}
+              {!isUser && (
+                <View style={s.messageMeta}>
+                  {item.time ? (
+                    <Text style={s.metaText}>
+                      {new Date(item.time).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })},{" "}
+                      {new Date(item.time).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
+                    </Text>
+                  ) : null}
+                  <BubbleMenuBtn onOpen={() => openMenu(item)} />
+                </View>
+              )}
             </View>
           );
         }}
@@ -2231,7 +2236,7 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
                     const activeRow = String(info?.agent) === item.id;
                     return (
                       <Pressable
-                        style={[s.card, { marginHorizontal: 0, paddingVertical: spacing.s }, activeRow && { borderColor: colors.accent }]}
+                        style={[s.card, { marginHorizontal: 0, paddingVertical: spacing.s }, activeRow && { backgroundColor: colors.surface2 }]}
                         onPress={() => applyAgent(item.id)}
                       >
                         <View style={s.cardTitleRow}>
@@ -2389,82 +2394,83 @@ export default function ChatScreen({ api, sessionID, directory, onBack, conn }: 
         </View>
       )}
 
-      <View style={s.inputRow}>
-        <Pressable style={s.attachBtn} onPress={() => setAttachMenu(true)}>
-          <Ionicons name="attach-outline" size={22} color={colors.textDim} />
-        </Pressable>
-        <TextInput
-          style={s.input}
-          value={input}
-          onChangeText={setInput}
-          placeholder={busy ? "Агент работает — сообщение встанет в очередь" : "Написать агенту…"}
-          placeholderTextColor={colors.textDim}
-          multiline
-        />
-        {/* как в Telegram: на месте «отправить» — микрофон; кнопка отправки
-            появляется, только когда есть текст/вложения; при диктовке — стоп */}
-        <Pressable
-          style={[s.sendBtn, sending ? { opacity: 0.6 } : null]}
-          onPress={() => {
-            if (sending) return;
-            if (voiceOn) {
-              toggleVoice();
-              return;
-            }
-            if (input.trim().length > 0 || attachments.length > 0) {
-              send();
-              return;
-            }
-            toggleVoice();
-          }}
-          disabled={sending}
-        >
-          {sending ? (
-            <ActivityIndicator color="#fff" size="small" />
-          ) : voiceOn ? (
-            <Ionicons name="stop" size={20} color="#fff" />
-          ) : input.trim().length > 0 || attachments.length > 0 ? (
-            <Ionicons name="arrow-forward" size={22} color="#fff" />
-          ) : (
-            <Ionicons name="mic" size={24} color="#fff" />
-          )}
-        </Pressable>
-      </View>
-
-      {attachments.length > 0 && (
-        <ScrollView horizontal style={s.attachRow} contentContainerStyle={{ gap: spacing.s }}>
-          {attachments.map((a, i) =>
-            a.mime.startsWith("image/") ? (
-              <View key={a.uri + i} style={s.attachThumbWrap}>
-                <Image source={{ uri: a.uri }} style={s.attachThumb} />
-                <Pressable
-                  style={s.attachDel}
-                  hitSlop={8}
-                  onPress={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-                >
-                  <Ionicons name="close" size={12} color="#fff" />
-                </Pressable>
-              </View>
-            ) : (
-              <View key={a.uri + i} style={s.fileChipWrap}>
-                <View style={s.fileChip}>
-                  <Ionicons name="document-text-outline" size={18} color={colors.accent} />
-                  <Text style={s.fileChipName} numberOfLines={1}>
-                    {a.filename}
-                  </Text>
+      <View style={s.composer}>
+        {attachments.length > 0 && (
+          <ScrollView horizontal style={s.attachRow} contentContainerStyle={{ gap: spacing.m, paddingHorizontal: spacing.m, paddingVertical: spacing.s }}>
+            {attachments.map((a, i) =>
+              a.mime.startsWith("image/") ? (
+                <View key={a.uri + i} style={s.attachThumbWrap}>
+                  <Image source={{ uri: a.uri }} style={s.attachThumb} />
+                  <Pressable
+                    style={s.attachDel}
+                    hitSlop={8}
+                    onPress={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
+                  >
+                    <Ionicons name="close" size={12} color="#fff" />
+                  </Pressable>
                 </View>
-                <Pressable
-                  style={s.attachDel}
-                  hitSlop={8}
-                  onPress={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-                >
-                  <Ionicons name="close" size={12} color="#fff" />
-                </Pressable>
-              </View>
-            )
-          )}
-        </ScrollView>
-      )}
+              ) : (
+                <View key={a.uri + i} style={s.fileChipWrap}>
+                  <View style={s.fileChip}>
+                    <Ionicons name="document-text-outline" size={18} color={colors.accent} />
+                    <Text style={s.fileChipName} numberOfLines={1}>
+                      {a.filename}
+                    </Text>
+                  </View>
+                  <Pressable
+                    style={s.attachDel}
+                    hitSlop={8}
+                    onPress={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
+                  >
+                    <Ionicons name="close" size={12} color="#fff" />
+                  </Pressable>
+                </View>
+              )
+            )}
+          </ScrollView>
+        )}
+        <View style={s.inputRow}>
+          <Pressable style={s.attachBtn} accessibilityRole="button" accessibilityLabel="Прикрепить файл или фото" onPress={() => setAttachMenu(true)}>
+            <Ionicons name="attach-outline" size={25} color={colors.textDim} />
+          </Pressable>
+          <TextInput
+            style={s.input}
+            value={input}
+            onChangeText={setInput}
+            placeholder={busy ? "Агент работает — сообщение встанет в очередь" : "Написать агенту…"}
+            placeholderTextColor={colors.textDim}
+            multiline
+          />
+          {/* как в Telegram: на месте «отправить» — микрофон; кнопка отправки
+              появляется, только когда есть текст/вложения; при диктовке — стоп */}
+          <Pressable
+            style={[s.sendBtn, sending ? { opacity: 0.6 } : null]}
+            onPress={() => {
+              if (sending) return;
+              if (voiceOn) {
+                toggleVoice();
+                return;
+              }
+              if (input.trim().length > 0 || attachments.length > 0) {
+                send();
+                return;
+              }
+              toggleVoice();
+            }}
+            disabled={sending}
+          >
+            {sending ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : voiceOn ? (
+              <Ionicons name="stop" size={20} color="#fff" />
+            ) : input.trim().length > 0 || attachments.length > 0 ? (
+              <Ionicons name="arrow-forward" size={22} color="#fff" />
+            ) : (
+              <Ionicons name="mic" size={24} color="#fff" />
+            )}
+          </Pressable>
+        </View>
+      </View>
 
       <Modal visible={attachMenu} transparent animationType="fade" onRequestClose={() => setAttachMenu(false)}>
         <Pressable style={s.overlay} onPress={() => setAttachMenu(false)}>
@@ -2727,11 +2733,11 @@ function renderMdText(part: string, isUser: boolean, keyBase: string): React.Rea
     const h = line.match(/^(#{1,4})\s+(.*)$/);
     if (h) {
       flush("p" + li);
-      const size = Math.max(14, 18 - h[1].length);
+      const size = Math.max(16, 22 - 2 * h[1].length);
       nodes.push(
         <Text
           key={keyBase + "h" + li}
-          style={[s.bubbleText, { fontWeight: "700", fontSize: size, marginTop: spacing.xs }, isUser && { color: "#fff" }]}
+          style={[s.bubbleText, { fontWeight: "700", fontSize: size, lineHeight: size + 7, marginTop: li ? spacing.m : 0, marginBottom: spacing.xs }, isUser && { color: "#fff" }]}
         >
           {renderMdInline(h[2], isUser, keyBase + "h" + li + "-")}
         </Text>
@@ -2788,62 +2794,44 @@ function BubbleMenuBtn({ onOpen }: { onOpen: () => void }) {
   return (
     <Pressable
       onPress={onOpen}
-      hitSlop={6}
+      accessibilityRole="button"
+      accessibilityLabel="Действия с сообщением"
+      hitSlop={8}
       style={{
-        width: 28,
-        height: 28,
-        borderRadius: 14,
-        backgroundColor: colors.surface2,
-        borderColor: colors.border,
-        borderWidth: 1,
+        width: 32,
+        height: 32,
         alignItems: "center",
         justifyContent: "center",
       }}
     >
-      <Ionicons name="ellipsis-horizontal" size={16} color={colors.textDim} />
+      <Ionicons name="ellipsis-horizontal" size={19} color={colors.textDim} />
     </Pressable>
   );
 }
 
 const s = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.bg, paddingTop: spacing.l },
+  wrap: { flex: 1, backgroundColor: colors.bg, paddingTop: spacing.xs },
   header: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.l,
-    paddingBottom: spacing.s,
+    paddingHorizontal: spacing.xs,
+    gap: spacing.xs,
   },
-  back: { width: 90 },
-  title: { color: colors.text, fontSize: fontSize.l, fontWeight: "700", flex: 1, textAlign: "center" },
-  bubble: {
-    maxWidth: "85%",
-    borderRadius: 14,
-    paddingHorizontal: spacing.m,
+  back: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
+  title: { color: colors.text, fontSize: 18, fontWeight: "600", flex: 1, marginRight: spacing.m },
+  bubble: { flexShrink: 1 },
+  bubbleUser: {
+    maxWidth: "86%",
+    backgroundColor: `${colors.userBubble}45`,
+    borderRadius: 18,
+    borderBottomRightRadius: 6,
+    paddingHorizontal: 14,
     paddingVertical: spacing.s,
   },
-  bubbleUser: { backgroundColor: colors.userBubble },
-  bubbleBot: { backgroundColor: colors.surface2, borderColor: colors.border, borderWidth: 1 },
-  bubbleText: { color: colors.text, fontSize: fontSize.m },
-  mdCode: {
-    fontFamily: "monospace",
-    fontSize: fontSize.s,
-    backgroundColor: colors.bg,
-    borderRadius: 4,
-    paddingHorizontal: 3,
-    paddingVertical: 1,
-    overflow: "hidden",
-  },
-  mdCodeBlock: {
-    backgroundColor: colors.bg,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: spacing.s,
-    paddingVertical: spacing.s,
-    marginTop: spacing.xs,
-    overflow: "hidden",
-  },
+  bubbleBot: { width: "100%" },
+  bubbleText: { color: colors.text, fontSize: 16, lineHeight: 24 },
+  mdCode: {fontFamily: "monospace", fontSize: 14, backgroundColor: colors.surface2, color: colors.text},
+  mdCodeBlock: {backgroundColor: colors.surface, borderRadius: 12, padding: spacing.m, marginVertical: spacing.s, overflow: "hidden"},
   mdCodeLang: {
     color: colors.textDim,
     fontSize: 11,
@@ -2851,28 +2839,23 @@ const s = StyleSheet.create({
     marginBottom: 4,
     textTransform: "uppercase",
   },
-  mdCodeText: {
-    fontFamily: "monospace",
-    fontSize: fontSize.s,
-    color: colors.text,
-  },
+  mdCodeText: {fontFamily: "monospace", fontSize: fontSize.s, lineHeight: 20, color: colors.text},
   toolLine: {
-    backgroundColor: colors.bg,
-    borderRadius: 8,
-    paddingHorizontal: spacing.s,
-    paddingVertical: 2,
-    marginTop: spacing.xs,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: spacing.s,
     alignSelf: "flex-start",
   },
   toolText: { color: colors.textDim, fontSize: fontSize.s },
-  imgSingle: { width: 260, height: 195, borderRadius: 10, marginTop: spacing.xs },
-  imgGrid: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: spacing.xs },
-  imgCell: { width: 146, height: 110, borderRadius: 8 },
+  imgSingle: { width: 240, height: 180, borderRadius: 14, marginTop: spacing.s },
+  imgGrid: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: spacing.s },
+  imgCell: { width: 138, height: 104, borderRadius: 10 },
   bubbleTime: {
     color: colors.textDim,
-    fontSize: fontSize.s,
+    fontSize: 11,
     alignSelf: "flex-end",
-    marginTop: 3,
+    marginTop: spacing.xs,
     textAlign: "right",
   },
   queueRow: {
@@ -2893,26 +2876,9 @@ const s = StyleSheet.create({
     textDecorationLine: "underline",
     marginLeft: 4,
   },
-  statusBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.s,
-    marginHorizontal: spacing.l,
-    marginBottom: spacing.xs,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-  },
+  statusBar: {flexDirection: "row", alignItems: "center", gap: spacing.s, paddingHorizontal: spacing.l, paddingVertical: spacing.xs},
   statusText: { color: colors.text, fontSize: fontSize.s, flex: 1 },
-  stopBtn: {
-    backgroundColor: colors.danger,
-    borderRadius: 8,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 6,
-  },
+  stopBtn: {minHeight: 48, justifyContent: "center", paddingHorizontal: spacing.m},
   selBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -2923,14 +2889,8 @@ const s = StyleSheet.create({
     borderRadius: 10,
     backgroundColor: colors.surface2,
   },
-  menuRow: {
-    backgroundColor: colors.surface2,
-    borderRadius: 12,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 14,
-    marginBottom: spacing.xs,
-  },
-  menuRowText: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
+  menuRow: {minHeight: 52, justifyContent: "center", paddingHorizontal: spacing.xs},
+  menuRowText: {color: colors.text, fontSize: 16, fontWeight: "500"},
   selBarText: { color: colors.textDim, fontSize: fontSize.s, flex: 1 },
   copiedBar: {
     alignItems: "center",
@@ -2951,8 +2911,8 @@ const s = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     elevation: 4,
   },
-  attachBtn: { paddingHorizontal: spacing.s, paddingBottom: 8 },
-  attachRow: { maxHeight: 76, paddingHorizontal: spacing.l, paddingBottom: spacing.s },
+  attachBtn: {width: 48, height: 48, justifyContent: "center", alignItems: "center"},
+  attachRow: {height: 80, flexGrow: 0},
   attachThumbWrap: { position: "relative" },
   fileChipWrap: { position: "relative", alignSelf: "center" },
   fileChip: {
@@ -3018,41 +2978,19 @@ const s = StyleSheet.create({
     color: colors.text,
     fontSize: fontSize.s,
   },
-  inputRow: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    paddingHorizontal: spacing.l,
-    paddingTop: spacing.s,
-    paddingBottom: spacing.m,
-    gap: spacing.s,
-  },
-  infoRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: spacing.l,
-    paddingBottom: spacing.xs,
-    gap: spacing.s,
-  },
-  chip: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: spacing.s,
-    paddingVertical: 6,
-  },
-  chipText: { color: colors.textDim, fontSize: fontSize.s },
-  searchInput: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 10,
-    color: colors.text,
-    fontSize: fontSize.m,
+  composer: {
+    backgroundColor: colors.surface2,
+    borderRadius: 28,
+    padding: spacing.xs,
+    marginHorizontal: spacing.m,
     marginBottom: spacing.m,
+    marginTop: spacing.xs,
   },
+  inputRow: { flexDirection: "row", alignItems: "flex-end" },
+  infoRow: {flexDirection: "row", alignItems: "center", paddingBottom: spacing.xs},
+  chip: {justifyContent: "center"},
+  chipText: { color: colors.textDim, fontSize: fontSize.s },
+  searchInput: {backgroundColor: colors.surface2, borderRadius: 16, paddingHorizontal: spacing.l, minHeight: 48, color: colors.text, fontSize: 16, marginBottom: spacing.m},
   variantRow: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -3075,37 +3013,16 @@ const s = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.65)",
     justifyContent: "flex-end",
   },
-  modal: {
-    backgroundColor: colors.bg,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: spacing.l,
-    maxHeight: "88%",
-  },
+  modal: {backgroundColor: colors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: spacing.l, paddingVertical: spacing.xl, maxHeight: "88%"},
   sheetTitle: {
     color: colors.text,
     fontSize: fontSize.xl,
     fontWeight: "700",
     marginBottom: spacing.m,
   },
-  secHdr: {
-    color: colors.textDim,
-    fontSize: fontSize.s,
-    fontWeight: "700",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    marginTop: spacing.s,
-    marginBottom: spacing.xs,
-  },
+  secHdr: {color: colors.textDim, fontSize: fontSize.s, fontWeight: "500", marginTop: spacing.m, marginBottom: spacing.xs},
   secHdrRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: spacing.s, marginBottom: spacing.xs },
-  card: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: spacing.m,
-    marginHorizontal: spacing.l,
-  },
+  card: {borderRadius: 14, padding: spacing.m, marginHorizontal: spacing.l},
   cardTitle: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
   cardDir: { color: colors.textDim, fontSize: fontSize.s, marginTop: spacing.xs },
   hint: { color: colors.textDim, fontSize: fontSize.s, marginTop: spacing.s },
@@ -3124,26 +3041,17 @@ const s = StyleSheet.create({
   btnText: { color: "#fff", fontSize: fontSize.l, fontWeight: "600" },
   input: {
     flex: 1,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: spacing.m,
-    paddingTop: 10,
-    paddingBottom: 10,
-    color: colors.text,
-    fontSize: fontSize.m,
-    textAlignVertical: "top",
+    minHeight: 48,
     maxHeight: 240,
+    marginRight: spacing.s,
+    paddingHorizontal: spacing.m,
+    paddingVertical: spacing.m,
+    color: colors.text,
+    fontSize: 16,
+    lineHeight: 23,
+    textAlignVertical: "top",
   },
-  sendBtn: {
-    backgroundColor: colors.accent,
-    width: 48,
-    height: 48,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  sendBtn: {backgroundColor: colors.accentDark, width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center"},
   err: {
     color: colors.danger,
     fontSize: fontSize.s,
@@ -3156,7 +3064,8 @@ const s = StyleSheet.create({
     marginHorizontal: spacing.l,
     marginBottom: spacing.xs,
   },
-  backRow: { flexDirection: "row", alignItems: "center", gap: 2 },
+  messageMeta: { flexDirection: "row", alignItems: "center", gap: spacing.s },
+  metaText: { color: colors.textDim, fontSize: 12 },
   stopRow: { flexDirection: "row", alignItems: "center", gap: 5 },
   chipRow: { flexDirection: "row", alignItems: "center", gap: 5 },
   chipModel: { maxWidth: 160 },
@@ -3182,19 +3091,8 @@ const s = StyleSheet.create({
   // (баг 1.7.2–1.7.4: maxHeight, потом авто-высота, потом onLayout самого
   // чипа — он мерялся уже внутри сломанной строки и возвращал ту же ошибку).
   phraseRow: { paddingBottom: spacing.xs },
-  phraseChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: spacing.s,
-    paddingVertical: 6,
-    maxWidth: 200,
-  },
-  phraseText: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "600" },
+  phraseChip: {flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: colors.surface, borderRadius: 16, paddingHorizontal: spacing.m, maxWidth: 200},
+  phraseText: {color: colors.textDim, fontSize: fontSize.s, fontWeight: "500", flexShrink: 1},
   // редактор фраз: каждая фраза — отдельная строка (TextInput + крестик удаления)
   phraseDraftRow: {
     flexDirection: "row",

@@ -116,7 +116,7 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
         const rel = await checkLatest(UPDATE_REPO);
         if (!alive) return;
         if (rel && isNewer(rel.version, APP_VERSION)) {
-          setUpdateState(`Доступна версия ${rel.version} — нажми «Обновить»`);
+          setUpdateState(`Доступна версия ${rel.version}`);
         }
       } catch {
         /* нет сети — молчим, кнопка проверит вручную */
@@ -148,8 +148,9 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
   };
 
   /** обновление: GitHub Releases → скачать APK → системный установщик */
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const checkUpdates = async () => {
-    setError(null);
+    setUpdateError(null);
     setUpdateState(null);
     setUpdateBusy(true);
     try {
@@ -179,7 +180,7 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
                 );
                 setUpdateState("Открыл установщик — подтверди установку");
               } catch (e: any) {
-                setError(e?.message ?? String(e));
+                setUpdateError(e?.message ?? String(e));
               } finally {
                 setUpdateBusy(false);
               }
@@ -188,7 +189,7 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
         ]
       );
     } catch (e: any) {
-      setError(e?.message ?? String(e));
+      setUpdateError(e?.message ?? String(e));
     } finally {
       setUpdateBusy(false);
     }
@@ -196,24 +197,20 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
 
   return (
     <View style={s.wrap}>
-      {onCancel && (
-        <Pressable style={s.back} onPress={onCancel} hitSlop={12}>
-          <View style={s.backRow}>
-            <Ionicons name="chevron-back" size={20} color={colors.accent} />
-            <Text style={s.backText}>Назад</Text>
-          </View>
-        </Pressable>
-      )}
-      <ScrollView
-        contentContainerStyle={s.content}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        <Text style={s.title}>Настройки</Text>
-
+      <View style={s.header}>
+        {onCancel && (
+          <Pressable accessibilityRole="button" accessibilityLabel="Назад" style={s.back} onPress={onCancel} android_ripple={{ color: colors.surface2, borderless: true }}>
+            <Ionicons name="arrow-back" size={24} color={colors.text} />
+          </Pressable>
+        )}
+        <Text accessibilityRole="header" style={s.title}>Настройки</Text>
+      </View>
+      <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+        <Text style={s.section}>Подключение</Text>
         <Text style={s.label}>Адрес сервера</Text>
         <TextInput
           style={s.input}
+          accessibilityLabel="Адрес сервера"
           value={url}
           onChangeText={setURL}
           autoCapitalize="none"
@@ -226,6 +223,7 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
         <Text style={s.label}>Пароль сервера</Text>
         <TextInput
           style={s.input}
+          accessibilityLabel="Пароль сервера"
           value={password}
           onChangeText={setPassword}
           autoCapitalize="none"
@@ -241,7 +239,7 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
           disabled={checking}
         >
           {checking ? (
-            <ActivityIndicator color="#fff" />
+            <ActivityIndicator color={colors.text} />
           ) : (
             <Text style={s.btnText}>Подключиться</Text>
           )}
@@ -250,99 +248,69 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
         {ok ? <Text style={s.ok}>{ok}</Text> : null}
         {error ? <Text style={s.err}>{error}</Text> : null}
 
-        <View style={s.divider} />
-
-        <Text style={s.section}>Обновления</Text>
-        <Text style={s.meta}>Установлена версия {APP_VERSION}</Text>
-        <Pressable
-          style={({ pressed }) => [s.btnGhost, pressed && { opacity: 0.85 }]}
-          onPress={checkUpdates}
-          disabled={updateBusy}
-        >
-          {updateBusy ? (
-            <ActivityIndicator color={colors.text} />
-          ) : (
-            <View style={s.ghostRow}>
-              <Ionicons name="cloud-download-outline" size={18} color={colors.text} />
-              <Text style={s.btnGhostText}>Проверить обновления</Text>
-            </View>
-          )}
-        </Pressable>
-        {updateState ? <Text style={s.meta}>{updateState}</Text> : null}
-
-        <View style={s.divider} />
-
-        <Text style={s.section}>Фоновый монитор</Text>
-        <Text style={s.meta}>
-          Когда приложение убито, фоновый сервис раз в минуту спрашивает сервер OpenCode и присылает
-          уведомление, когда агент закончил сессию. Пока приложение открыто — баннеры показывает сам чат.
-        </Text>
-        <View style={s.monRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.monText}>Мониторить сервер OpenCode</Text>
+        <Text style={s.section}>Чат</Text>
+        <View style={s.row}>
+          <Ionicons name="notifications-outline" size={22} color={colors.textDim} />
+          <View style={s.copy}>
+            <Text style={s.label}>Фоновый монитор</Text>
+            <Text style={s.meta}>Раз в минуту проверяет сервер и сообщает о завершении сессии, даже если приложение закрыто.</Text>
+            {monErr ? <Text style={s.err}>{monErr}</Text> : null}
           </View>
-          {monBusy ? (
-            <ActivityIndicator size="small" color={colors.textDim} />
-          ) : (
+          {monBusy ? <ActivityIndicator color={colors.accent} /> : (
             <Switch
+              accessibilityLabel="Фоновый монитор"
               value={monOn}
               onValueChange={toggleMonitor}
-              trackColor={{ false: colors.surface2, true: colors.accent }}
-              thumbColor="#fff"
+              trackColor={{ false: colors.border, true: colors.accent }}
+              thumbColor={colors.text}
             />
           )}
         </View>
-        {monErr ? <Text style={s.err}>{monErr}</Text> : null}
-
-        <View style={s.divider} />
-
-        <Text style={s.section}>Быстрые фразы</Text>
-        <Text style={s.meta}>
-          Готовые ответы-чипы над полем ввода в чате. Тап по чипу
-          дописывает фразу к сообщению.
-        </Text>
-        <View style={s.phraseList}>
-          {phrases.length === 0 ? (
-            <Text style={s.meta}>Фраз не задано.</Text>
-          ) : (
-            phrases.map((p, i) => (
-              <View key={i} style={s.phraseItem}>
-                <Ionicons name="chatbubble-ellipses-outline" size={15} color={colors.textDim} />
-                <Text style={s.phraseItemText} numberOfLines={1}>
-                  {p}
-                </Text>
-              </View>
-            ))
-          )}
-        </View>
         <Pressable
-          style={({ pressed }) => [s.btnGhost, pressed && { opacity: 0.85 }]}
+          accessibilityRole="button"
+          android_ripple={{ color: colors.surface2 }}
+          style={s.row}
           onPress={() => {
             setPhraseDraft(phrases.length > 0 ? [...phrases] : [""]);
             setPhraseEdit(true);
           }}
         >
-          <View style={s.ghostRow}>
-            <Ionicons name="create-outline" size={18} color={colors.text} />
-            <Text style={s.btnGhostText}>Редактировать фразы</Text>
+          <Ionicons name="chatbubble-ellipses-outline" size={22} color={colors.textDim} />
+          <View style={s.copy}>
+            <Text style={s.label}>Быстрые фразы</Text>
+            <Text style={s.meta} numberOfLines={2}>{phrases.join(" · ") || "Добавить фразы для чата"}</Text>
           </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.textDim} />
+        </Pressable>
+
+        <Text style={s.section}>Приложение</Text>
+        <Pressable style={s.row} onPress={checkUpdates} disabled={updateBusy} accessibilityRole="button" android_ripple={{ color: colors.surface2 }}>
+          <Ionicons name="cloud-download-outline" size={22} color={colors.textDim} />
+          <View style={s.copy}>
+            <Text style={s.label}>Проверить обновления</Text>
+            <Text style={s.meta}>Версия {APP_VERSION}</Text>
+            {updateError ? <Text style={s.err}>{updateError}</Text> : updateState ? <Text style={s.status}>{updateState}</Text> : null}
+          </View>
+          {updateBusy ? <ActivityIndicator color={colors.accent} /> : <Ionicons name="chevron-forward" size={18} color={colors.textDim} />}
         </Pressable>
       </ScrollView>
 
-      {/* быстрые фразы: редактор — каждая фраза отдельной строкой */}
       <Modal visible={phraseEdit} transparent animationType="slide" onRequestClose={() => setPhraseEdit(false)}>
         <View style={s.overlay}>
           <View style={s.phraseModal}>
-            <Text style={s.sheetTitle}>Быстрые фразы</Text>
-            <Text style={s.hint}>
-              Тап по чипу над полем ввода в чате дописывает фразу к сообщению. Убери строку, чтобы
-              удалить фразу.
-            </Text>
-            <ScrollView style={{ maxHeight: 300 }}>
+            <View style={s.actions}>
+              <Text style={s.sheetTitle}>Быстрые фразы</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Отмена" style={s.icon} onPress={() => setPhraseEdit(false)}>
+                <Ionicons name="close" size={24} color={colors.text} />
+              </Pressable>
+            </View>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={s.meta}>Нажми на фразу над полем ввода в чате, чтобы добавить её к сообщению. Можно сохранить до 12 фраз.</Text>
               {phraseDraft.map((p, i) => (
-                <View key={i} style={s.phraseDraftRow}>
+                <View key={i} style={s.actions}>
                   <TextInput
-                    style={s.phraseDraftInput}
+                    style={[s.input, s.copy]}
+                    accessibilityLabel={`Фраза ${i + 1}`}
                     value={p}
                     onChangeText={(t) =>
                       setPhraseDraft((prev) => prev.map((x, j) => (j === i ? t : x)))
@@ -357,32 +325,23 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
                   />
                   {phraseDraft.length > 1 && (
                     <Pressable
-                      style={s.phraseDraftDel}
+                      accessibilityLabel={`Удалить фразу ${i + 1}`} accessibilityRole="button" style={s.icon}
                       onPress={() => setPhraseDraft((prev) => prev.filter((_, j) => j !== i))}
-                      hitSlop={8}
                     >
-                      <Ionicons name="close-circle" size={20} color={colors.danger} />
+                      <Ionicons name="close-outline" size={20} color={colors.textDim} />
                     </Pressable>
                   )}
                 </View>
               ))}
+              {phraseDraft.length < 12 && (
+                <Pressable style={s.actions} onPress={() => setPhraseDraft((prev) => [...prev, ""])} accessibilityRole="button">
+                  <Ionicons name="add" size={22} color={colors.accent} />
+                  <Text style={s.status}>Добавить фразу</Text>
+                </Pressable>
+              )}
             </ScrollView>
-            {phraseDraft.length < 12 && (
-              <Pressable
-                style={({ pressed }) => [s.phraseAddBtn, pressed && { opacity: 0.85 }]}
-                onPress={() => setPhraseDraft((prev) => [...prev, ""])}
-              >
-                <View style={s.ghostRow}>
-                  <Ionicons name="add-circle-outline" size={18} color={colors.text} />
-                  <Text style={s.btnGhostText}>Добавить фразу</Text>
-                </View>
-              </Pressable>
-            )}
             <Pressable style={s.btn} onPress={savePhrases}>
               <Text style={s.btnText}>Сохранить</Text>
-            </Pressable>
-            <Pressable style={[s.btn, s.btnGhost]} onPress={() => setPhraseEdit(false)}>
-              <Text style={[s.btnText, { color: colors.text }]}>Отмена</Text>
             </Pressable>
           </View>
         </View>
@@ -392,179 +351,37 @@ export default function SetupScreen({ initialURL, initialPassword, onSave, onCan
 }
 
 const s = StyleSheet.create({
-  wrap: {
-    flex: 1,
-    backgroundColor: colors.bg,
-  },
-  content: {
-    paddingHorizontal: spacing.xl,
-    paddingTop: spacing.xl * 2,
-    paddingBottom: spacing.xl,
-  },
-  title: {
-    color: colors.text,
-    fontSize: fontSize.xl,
-    fontWeight: "700",
-    marginBottom: spacing.l,
-  },
-  back: {
-    position: "absolute",
-    top: spacing.m,
-    left: spacing.m,
-    zIndex: 10,
-  },
-  backText: { color: colors.accent, fontSize: fontSize.l },
-  backRow: { flexDirection: "row", alignItems: "center", gap: 2 },
-  label: {
-    color: colors.textDim,
-    fontSize: fontSize.s,
-    marginBottom: spacing.xs,
-    marginTop: spacing.m,
-  },
+  wrap: { flex: 1, backgroundColor: colors.bg },
+  header: { flexDirection: "row", alignItems: "center", minHeight: 64, paddingHorizontal: spacing.l, gap: spacing.s },
+  back: { width: 48, height: 48, marginLeft: -12, alignItems: "center", justifyContent: "center" },
+  title: { flex: 1, fontSize: 24, fontWeight: "600", color: colors.text },
+  content: { paddingHorizontal: spacing.l, paddingBottom: 40 },
+  section: { color: colors.accent, fontSize: fontSize.m, fontWeight: "600", marginTop: spacing.xl, marginBottom: spacing.s },
+  label: { fontSize: 16, color: colors.text, marginTop: spacing.xs },
   input: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 12,
-    color: colors.text,
-    fontSize: fontSize.m,
+    minHeight: 48, color: colors.text, fontSize: 16, paddingHorizontal: 0, marginBottom: spacing.s,
+    borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth,
   },
   btn: {
-    backgroundColor: colors.accent,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 14,
-    marginTop: spacing.xl,
+    backgroundColor: colors.accentDark, borderRadius: 12, alignItems: "center", justifyContent: "center",
+    minHeight: 48, paddingVertical: spacing.m, marginTop: spacing.m,
   },
-  btnText: {
-    color: "#fff",
-    fontSize: fontSize.l,
-    fontWeight: "600",
+  btnText: { color: colors.text, fontSize: 16, fontWeight: "600" },
+  ok: { color: colors.ok, marginTop: spacing.s },
+  err: { color: colors.danger, marginTop: spacing.s },
+  status: { color: colors.accent, fontSize: fontSize.m, paddingVertical: spacing.xs },
+  row: {
+    flexDirection: "row", alignItems: "center", gap: spacing.l, paddingVertical: spacing.m,
+    borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  ok: {
-    color: colors.ok,
-    marginTop: spacing.m,
-    textAlign: "center",
-  },
-  err: {
-    color: colors.danger,
-    marginTop: spacing.m,
-    textAlign: "center",
-  },
-  divider: {
-    height: 1,
-    backgroundColor: colors.border,
-    marginTop: spacing.xl,
-    marginBottom: spacing.l,
-  },
-  section: {
-    color: colors.text,
-    fontSize: fontSize.l,
-    fontWeight: "600",
-    marginBottom: spacing.xs,
-  },
-  meta: {
-    color: colors.textDim,
-    fontSize: fontSize.s,
-    marginTop: spacing.s,
-  },
-  btnGhost: {
-    backgroundColor: colors.surface2,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    alignItems: "center",
-    paddingVertical: 12,
-    marginTop: spacing.m,
-  },
-  btnGhostText: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
-  ghostRow: { flexDirection: "row", alignItems: "center", gap: spacing.s },
-  monRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginTop: spacing.m,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: spacing.m,
-    paddingVertical: spacing.m,
-    gap: spacing.m,
-  },
-  monText: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
-  phraseList: {
-    marginTop: spacing.m,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: spacing.m,
-    paddingVertical: spacing.xs,
-    gap: 2,
-  },
-  phraseItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.s,
-    paddingVertical: 8,
-  },
-  phraseItemText: { color: colors.text, fontSize: fontSize.m, flex: 1 },
-  overlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.55)",
-    justifyContent: "flex-end",
-  },
+  copy: { flex: 1 },
+  meta: { color: colors.textDim, marginTop: spacing.xs, fontSize: 14, lineHeight: 20 },
+  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "flex-end" },
   phraseModal: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    padding: spacing.xl,
-    gap: spacing.s,
+    maxHeight: "94%", backgroundColor: colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20,
+    paddingHorizontal: spacing.l, paddingTop: spacing.s, paddingBottom: spacing.xl,
   },
-  sheetTitle: {
-    color: colors.text,
-    fontSize: fontSize.l,
-    fontWeight: "700",
-  },
-  hint: {
-    color: colors.textDim,
-    fontSize: fontSize.s,
-  },
-  // редактор фраз: каждая фраза — отдельная строка (TextInput + крестик удаления)
-  phraseDraftRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.s,
-    marginBottom: spacing.s,
-  },
-  phraseDraftInput: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: spacing.m,
-    paddingVertical: 12,
-    color: colors.text,
-    fontSize: fontSize.m,
-  },
-  phraseDraftDel: {
-    width: 40,
-    height: 40,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  phraseAddBtn: {
-    backgroundColor: colors.surface2,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    alignItems: "center",
-    paddingVertical: 12,
-    marginTop: spacing.xs,
-  },
+  sheetTitle: { flex: 1, color: colors.text, fontSize: fontSize.xl, fontWeight: "600" },
+  actions: { flexDirection: "row", alignItems: "center", gap: spacing.s, minHeight: 48 },
+  icon: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
 });

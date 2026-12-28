@@ -4,7 +4,7 @@ import {
   Text,
   Pressable,
   StyleSheet,
-  FlatList,
+  ScrollView,
   ActivityIndicator,
 } from "react-native";
 import { OpenCodeApi } from "../api";
@@ -67,8 +67,8 @@ function dayShort(ts: number): string {
 
 function fmtTok(n: any): string {
   const v = Number(n) || 0;
-  if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
-  if (v >= 1e3) return Math.round(v / 1e3) + "k";
+  if (v >= 1e6) return (v / 1e6).toFixed(1).replace(".", ",") + " млн";
+  if (v >= 1e4) return Math.round(v / 1e3) + " тыс.";
   return String(Math.round(v));
 }
 
@@ -89,6 +89,7 @@ export default function StatsScreen({ api, onBack }: Props) {
   const [chatRows, setChatRows] = useState<ChatRow[] | null>(null);
   const [week, setWeek] = useState<DayTotals[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const request = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const todayStart = dayStartOf(Date.now());
 
@@ -136,12 +137,14 @@ export default function StatsScreen({ api, onBack }: Props) {
   /** агрегаты дня: v2 stats-эндпоинт */
   const loadDay = useCallback(
     async (from: number, to: number) => {
+      const id = ++request.current;
       setLoading(true);
       setError(null);
       setDayTotals(null);
       setChatRows(null);
       try {
         const st: any = await api.sessionStats(from, to);
+        if (id !== request.current) return;
         setDayTotals({
           output: Number(st?.tokens?.output ?? 0) || 0,
           input: Number(st?.tokens?.input ?? 0) || 0,
@@ -151,11 +154,11 @@ export default function StatsScreen({ api, onBack }: Props) {
           prompts: Number(st?.prompts ?? 0) || 0,
         });
         const rows = await chatBreakdown(from, to);
-        setChatRows(rows);
+        if (id === request.current) setChatRows(rows);
       } catch (e: any) {
-        setError(e?.message ?? String(e));
+        if (id === request.current) setError(e?.message ?? String(e));
       } finally {
-        setLoading(false);
+        if (id === request.current) setLoading(false);
       }
     },
     [api, chatBreakdown]
@@ -163,6 +166,7 @@ export default function StatsScreen({ api, onBack }: Props) {
 
   /** неделя: 7 stats-вызовов по дню */
   const loadWeek = useCallback(async () => {
+    const id = ++request.current;
     setLoading(true);
     setError(null);
     setWeek(null);
@@ -170,6 +174,7 @@ export default function StatsScreen({ api, onBack }: Props) {
       const start = dayStartOf(Date.now()) - 6 * DAY_MS;
       const days: DayTotals[] = [];
       for (let i = 0; i < 7; i++) {
+        if (id !== request.current) return;
         const from = start + i * DAY_MS;
         const to = from + DAY_MS;
         try {
@@ -186,11 +191,11 @@ export default function StatsScreen({ api, onBack }: Props) {
           days.push({ output: 0, input: 0, reasoning: 0, cacheRead: 0, cost: 0, prompts: 0 });
         }
       }
-      setWeek(days);
+      if (id === request.current) setWeek(days);
     } catch (e: any) {
-      setError(e?.message ?? String(e));
+      if (id === request.current) setError(e?.message ?? String(e));
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }, [api]);
 
@@ -209,241 +214,144 @@ export default function StatsScreen({ api, onBack }: Props) {
   /** старт недели для строк (пересчитывается каждый рендер — не дрейфует за полночь) */
   const startWeek = dayStartOf(Date.now()) - 6 * DAY_MS;
 
+  const maxChat = Math.max(1, chatRows?.[0]?.input ?? 0);
+  const firstDay = dayStart <= todayStart - 365 * DAY_MS;
+  const lastDay = dayStart >= todayStart;
+
   return (
     <View style={s.wrap}>
       <View style={s.header}>
-        <Pressable style={s.back} onPress={onBack} hitSlop={12}>
-          <View style={s.backRow}>
-            <Ionicons name="chevron-back" size={20} color={colors.accent} />
-            <Text style={s.backText}>Назад</Text>
-          </View>
+        <Pressable accessibilityLabel="Назад" accessibilityRole="button" style={[s.icon, s.back]} onPress={onBack} android_ripple={{ color: colors.surface2, borderless: true }}>
+          <Ionicons name="arrow-back" size={24} color={colors.text} />
         </Pressable>
-        <Text style={s.title}>Расходы</Text>
-        <View style={s.back} />
+        <Text style={s.title} accessibilityRole="header">Расходы</Text>
       </View>
-
-      {/* сегменты */}
-      <View style={s.segRow}>
-        {(["day", "week"] as Seg[]).map((x) => (
-          <Pressable key={x} style={[s.segBtn, seg === x && s.segBtnOn]} onPress={() => setSeg(x)}>
-            <Text style={[s.segText, seg === x && s.segTextOn]}>{x === "day" ? "День" : "Неделя"}</Text>
+      <View style={s.tabs}>
+        {(["day", "week"] as const).map((x) => (
+          <Pressable key={x} accessibilityRole="tab" accessibilityState={{ selected: seg === x }}
+            style={[s.tab, seg === x && s.selected]} onPress={() => setSeg(x)} android_ripple={{ color: colors.surface2 }}>
+            <Text style={[s.tabLabel, seg === x && s.accent]}>{x === "day" ? "День" : "Неделя"}</Text>
           </Pressable>
         ))}
       </View>
-
-      {seg === "day" && (
-        <View style={s.dateRow}>
-          <Pressable
-            style={s.dateNav}
-            hitSlop={8}
-            disabled={dayStart <= todayStart - 365 * DAY_MS}
-            onPress={() => setDayTs((p) => p - DAY_MS)}
-          >
-            <Ionicons name="chevron-back" size={20} color={colors.textDim} />
-          </Pressable>
-          <View style={{ flex: 1, alignItems: "center" }}>
-            <Text style={s.dateLabel}>{dayLabel(dayTs)}</Text>
-          </View>
-          <Pressable
-            style={s.dateNav}
-            hitSlop={8}
-            disabled={dayStart >= todayStart}
-            onPress={() => setDayTs((p) => Math.min(p + DAY_MS, todayStart))}
-          >
-            <Ionicons name="chevron-forward" size={20} color={dayStart >= todayStart ? colors.border : colors.textDim} />
-          </Pressable>
-        </View>
-      )}
-
-      {error && (
-        <View style={s.errRow}>
-          <Ionicons name="alert-circle-outline" size={15} color={colors.danger} />
-          <Text style={s.err}>{error}</Text>
-        </View>
-      )}
-
-      {loading && !dayTotals && !week ? (
-        <ActivityIndicator color={colors.accent} style={{ marginTop: spacing.xl * 2 }} />
-      ) : seg === "day" ? (
-        <View style={{ flex: 1 }}>
-          {dayTotals && (
-            <View style={s.totCard}>
-              <Text style={s.totLabel}>Входные токены за день</Text>
-              <Text style={s.totBig}>{fmtFull(inTotal(dayTotals))}</Text>
-              <Text style={s.totSub}>
-                вход {fmtTok(dayTotals.input)} · кэш {fmtTok(dayTotals.cacheRead)}
-              </Text>
-              <Text style={s.totSub}>
-                выход {fmtTok(dayTotals.output)} · размышление {fmtTok(dayTotals.reasoning)}
-                {dayTotals.prompts > 0 ? ` · ${dayTotals.prompts} запрос(ов)` : ""}
-              </Text>
-              {dayTotals.cost > 0 && (
-                <Text style={s.totCost}>{fmtCost(dayTotals.cost)}</Text>
-              )}
-            </View>
-          )}
-
-          <Text style={s.secHdr}>По чатам</Text>
-          <FlatList
-            data={chatRows ?? []}
-            keyExtractor={(r) => r.id}
-            ItemSeparatorComponent={() => <View style={{ height: spacing.xs }} />}
-            ListEmptyComponent={
-              <Text style={s.empty}>
-                {chatRows == null
-                  ? "Считаю по сообщениям…"
-                  : "Этот день в чатах не было входных токенов (или история не подгружается)."}
-              </Text>
-            }
-            renderItem={({ item }) => (
-              <View style={s.chatRow}>
-                <View style={{ flex: 1, paddingRight: spacing.m }}>
-                  <Text style={s.chatTitle} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  <Text style={s.chatDir} numberOfLines={1}>
-                    {item.directory || "(нет пути)"}
-                  </Text>
-                </View>
-                <Text style={s.chatTok}>{fmtTok(item.input)}</Text>
-              </View>
-            )}
-          />
-        </View>
-      ) : (
-        <FlatList
-          data={(week ?? []).map((d, i) => ({ ...d, key: String(startWeek + i * DAY_MS), ts: startWeek + i * DAY_MS }))}
-          keyExtractor={(r) => r.key}
-          ItemSeparatorComponent={() => <View style={{ height: spacing.xs }} />}
-          ListEmptyComponent={<Text style={s.empty}>Неделя ещё пустая.</Text>}
-          renderItem={({ item }) => (
-            <Pressable style={s.weekRow} onPress={() => openDay(item.ts)}>
-              <View style={{ flex: 1, paddingRight: spacing.m }}>
-                <Text style={[s.chatTitle, item.ts === todayStart && { color: colors.accent }]}>
-                  {dayShort(item.ts)}
-                  {item.ts === todayStart ? " · сегодня" : ""}
-                </Text>
-                <View style={s.weekBarBg}>
-                  <View style={[s.weekBar, { width: `${Math.round((inTotal(item) / maxWeek) * 100)}%` }]} />
-                </View>
-              </View>
-              <Text style={[s.chatTok, item.ts === todayStart && { color: colors.accent }]}>{fmtTok(inTotal(item))}</Text>
+      <ScrollView key={`${seg}-${dayStart}`} contentContainerStyle={s.content}>
+        {seg === "day" && (
+          <View style={s.date}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Предыдущий день" style={s.icon} disabled={firstDay} onPress={() => setDayTs(dayStart - DAY_MS)}>
+              <Ionicons name="chevron-back" size={22} color={firstDay ? colors.border : colors.text} />
             </Pressable>
-          )}
-        />
-      )}
+            <Text style={s.dateLabel}>{dayLabel(dayTs)}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Следующий день" style={s.icon} disabled={lastDay} onPress={() => setDayTs(Math.min(dayStart + DAY_MS, todayStart))}>
+              <Ionicons name="chevron-forward" size={22} color={lastDay ? colors.border : colors.text} />
+            </Pressable>
+          </View>
+        )}
+        {error ? (
+          <View style={s.message}>
+            <Text style={s.error}>{error}</Text>
+            <Pressable style={s.retry} onPress={() => seg === "day" ? loadDay(dayStart, dayEnd) : loadWeek()}>
+              <Text style={s.accent}>Повторить</Text>
+            </Pressable>
+          </View>
+        ) : loading && !(seg === "day" ? dayTotals : week) ? (
+          <ActivityIndicator color={colors.accent} style={s.message} />
+        ) : seg === "day" ? dayTotals && (
+          <>
+            <View style={s.line}>
+              <Text style={s.heading}>Входные токены</Text>
+              <Text style={s.total}>{fmtFull(inTotal(dayTotals))}</Text>
+            </View>
+            <View style={s.split}>
+              <View style={{ flex: dayTotals.input, backgroundColor: colors.accent }} />
+              <View style={{ flex: dayTotals.cacheRead, backgroundColor: colors.textDim }} />
+            </View>
+            <View style={s.legend}>
+              <Text style={s.accent}>Вход {fmtTok(dayTotals.input)}</Text>
+              <Text style={s.dim}>Из кэша {fmtTok(dayTotals.cacheRead)}</Text>
+            </View>
+            {[
+              ["Выходные токены", fmtTok(dayTotals.output)],
+              ["Размышления", fmtTok(dayTotals.reasoning)],
+              ["Запросы", fmtFull(dayTotals.prompts)],
+              ["Стоимость", fmtCost(dayTotals.cost)],
+            ].map(([label, value]) => value ? (
+              <View key={label} style={s.line}>
+                <Text style={s.dim}>{label}</Text>
+                <Text style={s.count}>{value}</Text>
+              </View>
+            ) : null)}
+            <Text style={s.section}>Входные токены по чатам</Text>
+            {!chatRows ? <ActivityIndicator color={colors.accent} style={s.message} /> : !chatRows.length ? (
+              <Text style={s.dim}>Нет данных по чатам за этот день.</Text>
+            ) : chatRows.map((chat) => (
+              <View key={chat.id} style={s.row}>
+                <View style={s.line}>
+                  <Text style={s.name} numberOfLines={1}>{chat.title || "Без названия"}</Text>
+                  <Text style={s.count}>{fmtTok(chat.input)}</Text>
+                </View>
+                <Text style={s.path} numberOfLines={1} ellipsizeMode="middle">{chat.directory || "Путь не указан"}</Text>
+                <UsageBar ratio={chat.input / maxChat} />
+              </View>
+            ))}
+          </>
+        ) : week && (
+          <>
+            <Text style={s.section}>Входные токены за 7 дней</Text>
+            {week.map((day, i) => {
+              const ts = startWeek + i * DAY_MS;
+              return (
+                <Pressable key={ts} style={s.row} accessibilityRole="button" onPress={() => openDay(ts)} android_ripple={{ color: colors.surface2 }}>
+                  <View style={s.line}>
+                    <Text style={[s.name, ts === todayStart && s.accent]}>{ts === todayStart ? "Сегодня" : dayShort(ts)}</Text>
+                    <Text style={s.count}>{fmtTok(inTotal(day))}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
+                  </View>
+                  <UsageBar ratio={inTotal(day) / maxWeek} />
+                </Pressable>
+              );
+            })}
+          </>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+function UsageBar({ ratio }: { ratio: number }) {
+  return (
+    <View style={s.track}>
+      <View style={{ width: `${ratio * 100}%`, minWidth: ratio > 0 ? 2 : 0, backgroundColor: colors.accent }} />
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.bg, paddingTop: spacing.l },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: spacing.l,
-    paddingBottom: spacing.s,
-  },
-  back: { width: 90 },
-  backRow: { flexDirection: "row", alignItems: "center", gap: 2 },
-  backText: { color: colors.accent, fontSize: fontSize.l },
-  title: { color: colors.text, fontSize: fontSize.l, fontWeight: "700", textAlign: "center", flex: 1 },
-  segRow: {
-    flexDirection: "row",
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 3,
-    marginHorizontal: spacing.l,
-  },
-  segBtn: {
-    flex: 1,
-    alignItems: "center",
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  segBtnOn: { backgroundColor: colors.accent },
-  segText: { color: colors.textDim, fontWeight: "600", fontSize: fontSize.s },
-  segTextOn: { color: "#fff", fontWeight: "700" },
-  dateRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: spacing.l,
-    marginTop: spacing.m,
-    marginBottom: spacing.xs,
-  },
-  dateNav: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  dateLabel: { color: colors.text, fontSize: fontSize.m, fontWeight: "700", textTransform: "capitalize" },
-  errRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 6,
-    marginHorizontal: spacing.l,
-    marginTop: spacing.xs,
-  },
-  err: { color: colors.danger, fontSize: fontSize.s, flex: 1 },
-  totCard: {
-    marginHorizontal: spacing.l,
-    marginTop: spacing.m,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: spacing.l,
-    alignItems: "center",
-  },
-  totLabel: { color: colors.textDim, fontSize: fontSize.s, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.5 },
-  totBig: { color: colors.text, fontSize: 40, fontWeight: "800", marginTop: spacing.xs },
-  totSub: { color: colors.textDim, fontSize: fontSize.s, marginTop: spacing.s, textAlign: "center" },
-  totCost: { color: colors.warn, fontSize: fontSize.m, fontWeight: "700", marginTop: spacing.xs },
-  secHdr: {
-    color: colors.textDim,
-    fontSize: fontSize.s,
-    fontWeight: "700",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    marginHorizontal: spacing.l,
-    marginTop: spacing.l,
-    marginBottom: spacing.xs,
-  },
-  chatRow: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: spacing.m,
-    marginHorizontal: spacing.l,
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  chatTitle: { color: colors.text, fontSize: fontSize.m, fontWeight: "600" },
-  chatDir: { color: colors.textDim, fontSize: fontSize.s, marginTop: 2 },
-  chatTok: { color: colors.accent, fontSize: fontSize.l, fontWeight: "800" },
-  weekRow: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: spacing.m,
-    marginHorizontal: spacing.l,
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  weekBarBg: {
-    height: 6,
-    backgroundColor: colors.bg,
-    borderRadius: 3,
-    marginTop: spacing.s,
-    overflow: "hidden",
-  },
-  weekBar: { height: 6, backgroundColor: colors.accent, borderRadius: 3 },
-  empty: {
-    color: colors.textDim,
-    fontSize: fontSize.m,
-    textAlign: "center",
-    marginTop: spacing.xl,
-    marginHorizontal: spacing.xl,
-  },
+  wrap: { flex: 1, backgroundColor: colors.bg },
+  header: { flexDirection: "row", alignItems: "center", minHeight: 64, paddingHorizontal: spacing.l, gap: spacing.s },
+  icon: { width: 48, height: 48, justifyContent: "center", alignItems: "center" },
+  back: { marginLeft: -12 },
+  title: { flex: 1, fontSize: 24, fontWeight: "600", color: colors.text },
+  tabs: { flexDirection: "row", borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+  tab: { flex: 1, minHeight: 48, justifyContent: "center", alignItems: "center", borderBottomWidth: 2, borderBottomColor: colors.bg },
+  selected: { borderBottomColor: colors.accent },
+  tabLabel: { fontSize: 16, color: colors.textDim, fontWeight: "600" },
+  content: { paddingHorizontal: spacing.l, paddingBottom: 40 },
+  date: { flexDirection: "row", alignItems: "center", marginVertical: spacing.s },
+  dateLabel: { flex: 1, textAlign: "center", color: colors.text, fontWeight: "500", fontSize: fontSize.l },
+  message: { marginTop: spacing.xl, alignItems: "center" },
+  error: { color: colors.danger, fontSize: fontSize.m },
+  retry: { minHeight: 48, justifyContent: "center" },
+  accent: { color: colors.accent },
+  dim: { color: colors.textDim, fontSize: fontSize.m },
+  line: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.s, minHeight: 28 },
+  heading: { color: colors.text, fontSize: fontSize.l, fontWeight: "500", flexShrink: 1 },
+  total: { color: colors.text, fontSize: 22, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  split: { flexDirection: "row", backgroundColor: colors.surface2, height: 10, borderRadius: 5, overflow: "hidden", marginVertical: spacing.m },
+  legend: { flexDirection: "row", flexWrap: "wrap", gap: spacing.s, justifyContent: "space-between", marginBottom: spacing.l },
+  section: { color: colors.text, fontWeight: "600", fontSize: 18, marginTop: spacing.xl, marginBottom: spacing.s },
+  row: { paddingVertical: spacing.m, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  name: { color: colors.text, fontSize: 16, flex: 1 },
+  path: { fontSize: fontSize.s, color: colors.textDim },
+  count: { color: colors.text, fontVariant: ["tabular-nums"], fontSize: fontSize.m, fontWeight: "500" },
+  track: { flexDirection: "row", overflow: "hidden", height: 4, borderRadius: 2, backgroundColor: colors.surface2, marginTop: spacing.s },
 });
